@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VELORA — All-in-One Super Platform</title>
+<meta name="description" content="VELORA — All-in-One Super Platform. Dashboard, Tasks, Projects, Calendar, Goals, Habits and Focus Mode in one place." />
+<link rel="icon" type="image/svg+xml" href="logo.svg" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: Inter, Arial, Helvetica, sans-serif;
+    background: #0a0a0b;
+    background-image: radial-gradient(ellipse 60% 45% at 15% 0%, rgba(255,255,255,0.07), transparent 60%),
+                      linear-gradient(180deg, #101014 0%, #0a0a0b 100%);
+    color: #f5f5f7;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 56px 20px 64px;
+  }
+  .glass {
+    background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 20px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 8px 32px rgba(0,0,0,0.45);
+  }
+  .hero { text-align: center; max-width: 640px; }
+  .hero img { width: 150px; height: 150px; }
+  .hero h1 { font-size: 44px; letter-spacing: 0.22em; margin-top: 22px; font-weight: 800; }
+  .hero p.tagline { color: #a1a1aa; font-size: 17px; margin-top: 12px; line-height: 1.6; }
+  .badge {
+    display: inline-block; margin-top: 20px; padding: 6px 14px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06);
+    color: #d7d7dc; font-size: 12.5px; letter-spacing: 0.14em; text-transform: uppercase;
+  }
+  .grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 16px; max-width: 880px; width: 100%; margin-top: 44px;
+  }
+  .card { padding: 22px; }
+  .card h3 { font-size: 16.5px; margin-bottom: 8px; }
+  .card p { color: #a1a1aa; font-size: 14px; line-height: 1.55; }
+  .card .num { color: #83838a; font-size: 12px; letter-spacing: 0.18em; display: block; margin-bottom: 10px; }
+  .cta { margin-top: 44px; text-align: center; }
+  .btn {
+    display: inline-block; padding: 13px 30px; border-radius: 12px; text-decoration: none;
+    font-weight: 700; font-size: 15px; color: #0a0a0b;
+    background: linear-gradient(135deg, #ffffff 0%, #c9c9cf 55%, #8e8e93 100%);
+  }
+  .btn:hover { filter: brightness(1.07); }
+  footer { margin-top: 52px; color: #63636a; font-size: 13px; letter-spacing: 0.08em; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <img src="logo.svg" alt="VELORA logo" />
+    <h1>VELORA</h1>
+    <p class="tagline">The All-in-One Super Platform. Your tasks, projects, calendar, goals, habits and focus — together in one beautiful workspace.</p>
+    <span class="badge">Phase 1 · Productivity Hub</span>
+  </div>
+
+  <div class="grid">
+    <div class="card glass"><span class="num">01</span><h3>Dashboard</h3><p>Your whole day at a glance — tasks, projects, goals and habits on one home screen.</p></div>
+    <div class="card glass"><span class="num">02</span><h3>Tasks</h3><p>To-dos with priorities and due dates, organized the way your brain works.</p></div>
+    <div class="card glass"><span class="num">03</span><h3>Projects</h3><p>Group your work into projects and watch the progress fill up.</p></div>
+    <div class="card glass"><span class="num">04</span><h3>Calendar</h3><p>See everything on a clean calendar view — never miss a date again.</p></div>
+    <div class="card glass"><span class="num">05</span><h3>Goals</h3><p>Big goals, broken into milestones you can actually finish.</p></div>
+    <div class="card glass"><span class="num">06</span><h3>Habits</h3><p>Daily habits with streaks that keep you coming back.</p></div>
+    <div class="card glass"><span class="num">07</span><h3>Focus Mode</h3><p>A distraction-free timer tied to your tasks. One thing at a time.</p></div>
+  </div>
+
+  <div class="cta">
+    <!-- Point this button at the live app link once VELORA is published -->
+    <a class="btn" href="https://github.com/velora-worldwide/velora">View on GitHub</a>
+  </div>
+
+  <footer>VELORA — Built for users around the world.</footer>
+</body>
+</html>
