@@ -1,20 +1,29 @@
 "use client";
 
 /**
- * VELORA — local data layer (Phase 1).
+ * VELORA — data layer.
  *
- * A typed client-side store backed by localStorage. It mirrors the data
- * model in docs/productivity-hub.md (Tasks, Projects, Goals + Milestones,
- * Habits + Check-ins, Focus Sessions) so the same shapes can move to
- * Supabase later without changing the UI.
+ * One typed store behind the `useVelora()` hook (React
+ * useSyncExternalStore: one shared state object, replaced — never
+ * mutated — on every change), with two backends chosen by session:
  *
- * Components read/write through the `useVelora()` hook, which is built on
- * React's useSyncExternalStore: one shared state object, replaced (never
- * mutated) on every change, persisted to localStorage on every change.
+ *  - Demo session → localStorage bucket seeded with sample data (the
+ *    tutorial workspace — the ONLY place seed data exists). Unchanged
+ *    from the local build; no Supabase involved.
+ *  - Account session (Regular / Organization) → Supabase. State loads
+ *    from the database tables on sign-in, and every action writes
+ *    through to Supabase (insert/update/delete) while updating the
+ *    local cache immediately, so the UI stays instant and the exported
+ *    actions API is exactly what the pages already use. Real accounts
+ *    start EMPTY — a fresh account simply has no rows yet.
+ *  - No session → in-memory empty state (the welcome gate is showing).
  *
- * The persisted bucket is per identity (see "store plumbing" below):
- * sample/seed data exists ONLY in the demo workspace; real Demo/Regular/
- * Organization accounts each get their own bucket that starts EMPTY.
+ * Row Level Security ("own rows" policies) means the database itself
+ * guarantees users only ever read/write their own rows.
+ *
+ * Note: the app-level Task type has a `list` field that the current
+ * database schema has no column for; for Supabase accounts it is not
+ * persisted and reads back as "inbox".
  */
 
 import { useSyncExternalStore } from "react";
@@ -23,6 +32,7 @@ import {
   subscribeSession,
   type Session,
 } from "./auth";
+import { supabase } from "./supabase";
 
 /* ------------------------------------------------------------------ types */
 
@@ -335,23 +345,16 @@ function seedState(): VeloraState {
 
 /* -------------------------------------------------------- store plumbing
  *
- * State is bucketed per identity, driven by the session in lib/auth.ts:
- *  - demo session    → "velora-state-v1-demo", seeded with sample data
- *                      (the tutorial workspace — the ONLY place seed data
- *                      exists)
- *  - account session → "velora-state-v1-<accountId>", initialized EMPTY:
- *                      real accounts start with no tasks, projects, goals
- *                      or habits at all
- *  - no session      → in-memory empty state (the welcome gate is showing)
- *
- * When the session changes, the in-memory state is dropped and the new
- * identity's bucket is loaded, so accounts never see each other's data.
+ * Demo sessions use a localStorage bucket ("velora-state-v1-demo"),
+ * seeded once with the tutorial sample data. Account sessions load from
+ * Supabase and write through to it; nothing account-related is persisted
+ * locally. When the session changes, the in-memory state is dropped so
+ * identities never see each other's data.
  */
 
 const LEGACY_KEY = "velora-state-v1"; // pre-accounts single bucket
 const DEMO_KEY = "velora-state-v1-demo";
 const DEMO_SEED_IDS_KEY = "velora-demo-seed-ids";
-const accountKey = (accountId: string) => `velora-state-v1-${accountId}`;
 
 const EMPTY_STATE: VeloraState = {
   version: 1,
@@ -364,12 +367,16 @@ const EMPTY_STATE: VeloraState = {
 };
 
 let state: VeloraState | null = null;
+/** The demo localStorage key while a demo session is active, else null. */
 let activeKey: string | null = null;
+/** Account id whose Supabase data `state` currently holds, if any. */
+let accountLoadedFor: string | null = null;
+/** Account id with a Supabase load in flight, if any. */
+let accountLoadingFor: string | null = null;
 const listeners = new Set<() => void>();
 
-function storageKeyFor(session: Session | null): string | null {
-  if (!session) return null;
-  return session.kind === "demo" ? DEMO_KEY : accountKey(session.accountId);
+function notify() {
+  listeners.forEach((listener) => listener());
 }
 
 /* Demo seed bookkeeping — the demo tour compares live state against the
@@ -440,52 +447,61 @@ function readBucket(key: string): VeloraState | null {
   return null;
 }
 
+function loadDemoState(): VeloraState {
+  activeKey = DEMO_KEY;
+  const existing = readBucket(DEMO_KEY);
+  if (existing) {
+    // Demo buckets created before seed-id tracking existed: adopt the
+    // current contents as the tour baseline so steps aren't pre-checked.
+    try {
+      if (!window.localStorage.getItem(DEMO_SEED_IDS_KEY)) {
+        recordDemoSeedIds(existing);
+      }
+    } catch {
+      // non-fatal
+    }
+    return existing;
+  }
+  // First demo run. Migrate any pre-accounts local data into the demo
+  // bucket if it exists; otherwise seed the tutorial sample data.
+  const legacy = readBucket(LEGACY_KEY);
+  const fresh = legacy ?? seedState();
+  recordDemoSeedIds(fresh);
+  try {
+    window.localStorage.setItem(DEMO_KEY, JSON.stringify(fresh));
+  } catch {
+    // storage unavailable — state still lives in memory
+  }
+  return fresh;
+}
+
 function loadState(): VeloraState {
   if (state) return state;
-  const key = storageKeyFor(getSessionSnapshot());
-  activeKey = key;
+  const session = getSessionSnapshot();
 
-  if (!key) {
+  if (!session) {
     // Signed out — welcome gate is up; serve a stable empty state.
     state = EMPTY_STATE;
     return state;
   }
 
-  const existing = readBucket(key);
-  if (existing) {
-    state = existing;
-    // Demo buckets created before seed-id tracking existed: adopt the
-    // current contents as the tour baseline so steps aren't pre-checked.
-    if (key === DEMO_KEY) {
-      try {
-        if (!window.localStorage.getItem(DEMO_SEED_IDS_KEY)) {
-          recordDemoSeedIds(existing);
-        }
-      } catch {
-        // non-fatal
-      }
-    }
+  if (session.kind === "demo") {
+    state = loadDemoState();
     return state;
   }
 
-  if (key === DEMO_KEY) {
-    // First demo run. Migrate any pre-accounts local data into the demo
-    // bucket if it exists; otherwise seed the tutorial sample data.
-    const legacy = readBucket(LEGACY_KEY);
-    state = legacy ?? seedState();
-    recordDemoSeedIds(state);
-    persist(state);
-    return state;
-  }
-
-  // Real account, first run: completely EMPTY workspace. No seed data.
+  // Account session: data comes from Supabase. Until the load lands we
+  // serve the empty state (the shell shows a loading indicator via
+  // useDataReady); the completed load swaps the real state in.
+  activeKey = null;
+  if (accountLoadedFor === session.accountId && state) return state;
+  ensureRemoteLoad(session.accountId);
   state = EMPTY_STATE;
-  persist(state);
   return state;
 }
 
 function persist(next: VeloraState) {
-  if (!activeKey) return;
+  if (!activeKey) return; // account sessions persist to Supabase, not here
   try {
     window.localStorage.setItem(activeKey, JSON.stringify(next));
   } catch {
@@ -493,12 +509,23 @@ function persist(next: VeloraState) {
   }
 }
 
-// When the session changes (sign in/out, enter/exit demo), drop the cached
-// state so the next read loads the new identity's bucket.
+// When the session identity changes (sign in/out, enter/exit demo), drop
+// the cached state so the next read loads the new identity's data. Auth
+// also emits for token refreshes / profile loads — those keep the same
+// identity key and must NOT trigger a reload.
+let lastSessionKey: string | undefined;
+
 subscribeSession(() => {
+  const s = getSessionSnapshot();
+  const key =
+    s === null ? "none" : s.kind === "demo" ? "demo" : `account:${s.accountId}`;
+  if (key === lastSessionKey) return;
+  lastSessionKey = key;
   state = null;
   activeKey = null;
-  listeners.forEach((listener) => listener());
+  accountLoadedFor = null;
+  accountLoadingFor = null;
+  notify();
 });
 
 function setState(updater: (prev: VeloraState) => VeloraState) {
@@ -507,7 +534,7 @@ function setState(updater: (prev: VeloraState) => VeloraState) {
   if (next === prev) return;
   state = next;
   persist(next);
-  listeners.forEach((listener) => listener());
+  notify();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -523,6 +550,189 @@ function getSnapshot(): VeloraState {
 
 function getServerSnapshot(): VeloraState {
   return EMPTY_STATE;
+}
+
+/* ------------------------------------------------------ supabase mapping */
+
+interface ProjectRow {
+  id: string;
+  name: string;
+  description: string | null;
+  color: string;
+  archived: boolean;
+  created_at: string;
+}
+
+interface TaskRow {
+  id: string;
+  project_id: string | null;
+  title: string;
+  notes: string | null;
+  priority: Priority;
+  due_date: string | null;
+  completed: boolean;
+  created_at: string;
+}
+
+interface GoalRow {
+  id: string;
+  title: string;
+  description: string | null;
+  target_date: string | null;
+  created_at: string;
+}
+
+interface MilestoneRow {
+  id: string;
+  goal_id: string;
+  title: string;
+  done: boolean;
+  created_at: string;
+}
+
+interface HabitRow {
+  id: string;
+  name: string;
+  frequency: HabitFrequency;
+  created_at: string;
+}
+
+interface CheckInRow {
+  id: string;
+  habit_id: string;
+  date: string;
+  done: boolean;
+}
+
+interface FocusRow {
+  id: string;
+  task_id: string | null;
+  minutes: number;
+  completed: boolean;
+  started_at: string;
+  created_at: string;
+}
+
+async function loadRemoteState(userId: string): Promise<VeloraState> {
+  const [projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes] =
+    await Promise.all([
+      supabase.from("projects").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
+      supabase.from("tasks").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
+      supabase.from("goals").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
+      supabase.from("milestones").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
+      supabase.from("habits").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
+      supabase.from("check_ins").select("*").eq("user_id", userId).order("date", { ascending: true }),
+      supabase.from("focus_sessions").select("*").eq("user_id", userId).order("started_at", { ascending: false }),
+    ]);
+
+  const results = { projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes };
+  for (const [label, res] of Object.entries(results)) {
+    if (res.error) console.error(`[velora] failed to load ${label}:`, res.error.message);
+  }
+
+  const milestonesByGoal = new Map<string, Milestone[]>();
+  for (const m of (milestonesRes.data ?? []) as MilestoneRow[]) {
+    const list = milestonesByGoal.get(m.goal_id) ?? [];
+    list.push({ id: m.id, title: m.title, done: m.done });
+    milestonesByGoal.set(m.goal_id, list);
+  }
+
+  return {
+    version: 1,
+    projects: ((projectsRes.data ?? []) as ProjectRow[]).map((p) => ({
+      id: p.id,
+      name: p.name,
+      description: p.description ?? "",
+      color: p.color,
+      archived: p.archived,
+      createdAt: p.created_at,
+    })),
+    tasks: ((tasksRes.data ?? []) as TaskRow[]).map((t) => ({
+      id: t.id,
+      title: t.title,
+      notes: t.notes ?? "",
+      priority: t.priority,
+      dueDate: t.due_date,
+      completed: t.completed,
+      projectId: t.project_id,
+      list: "inbox", // no `list` column in the current schema
+      createdAt: t.created_at,
+    })),
+    goals: ((goalsRes.data ?? []) as GoalRow[]).map((g) => ({
+      id: g.id,
+      title: g.title,
+      description: g.description ?? "",
+      targetDate: g.target_date,
+      milestones: milestonesByGoal.get(g.id) ?? [],
+      createdAt: g.created_at,
+    })),
+    habits: ((habitsRes.data ?? []) as HabitRow[]).map((h) => ({
+      id: h.id,
+      name: h.name,
+      frequency: h.frequency,
+      createdAt: h.created_at,
+    })),
+    checkIns: ((checkInsRes.data ?? []) as CheckInRow[]).map((c) => ({
+      id: c.id,
+      habitId: c.habit_id,
+      date: c.date,
+      done: c.done,
+    })),
+    focusSessions: ((focusRes.data ?? []) as FocusRow[]).map((s) => ({
+      id: s.id,
+      taskId: s.task_id,
+      startedAt: s.started_at,
+      minutes: s.minutes,
+      completed: s.completed,
+      createdAt: s.created_at,
+    })),
+  };
+}
+
+function ensureRemoteLoad(userId: string) {
+  if (accountLoadedFor === userId || accountLoadingFor === userId) return;
+  accountLoadingFor = userId;
+  void loadRemoteState(userId)
+    .then((remote) => {
+      if (accountLoadingFor !== userId) return; // session changed mid-load
+      accountLoadingFor = null;
+      accountLoadedFor = userId;
+      // Only swap in if the current session is still this account.
+      const session = getSessionSnapshot();
+      if (session?.kind === "account" && session.accountId === userId) {
+        state = remote;
+        notify();
+      }
+    })
+    .catch((err) => {
+      if (accountLoadingFor === userId) accountLoadingFor = null;
+      console.error("[velora] failed to load account data:", err);
+    });
+}
+
+/** The signed-in account id when the current session is an account. */
+function currentAccountId(): string | null {
+  const session: Session | null = getSessionSnapshot();
+  return session?.kind === "account" ? session.accountId : null;
+}
+
+/**
+ * Fire-and-forget Supabase write-through. The local cache is already
+ * updated; a failed write is logged, never thrown into the UI.
+ */
+function syncWrite(
+  label: string,
+  run: () => PromiseLike<{ error: { message: string } | null }>,
+) {
+  if (!currentAccountId()) return;
+  void (async () => {
+    try {
+      const { error } = await run();
+      if (error) console.error(`[velora] sync ${label} failed:`, error.message);
+    } catch (err) {
+      console.error(`[velora] sync ${label} failed:`, err);
+    }
+  })();
 }
 
 /* ---------------------------------------------------------------- actions */
@@ -551,6 +761,22 @@ export const actions = {
       createdAt: nowISO(),
     };
     setState((prev) => ({ ...prev, tasks: [task, ...prev.tasks] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addTask", () =>
+        supabase.from("tasks").insert({
+          id: task.id,
+          user_id: userId,
+          project_id: task.projectId,
+          title: task.title,
+          notes: task.notes,
+          priority: task.priority,
+          due_date: task.dueDate,
+          completed: task.completed,
+          created_at: task.createdAt,
+        }),
+      );
+    }
     return task;
   },
 
@@ -559,19 +785,36 @@ export const actions = {
       ...prev,
       tasks: prev.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     }));
+    const row: Record<string, unknown> = {};
+    if (patch.title !== undefined) row.title = patch.title;
+    if (patch.notes !== undefined) row.notes = patch.notes;
+    if (patch.priority !== undefined) row.priority = patch.priority;
+    if (patch.dueDate !== undefined) row.due_date = patch.dueDate;
+    if (patch.completed !== undefined) row.completed = patch.completed;
+    if (patch.projectId !== undefined) row.project_id = patch.projectId;
+    if (Object.keys(row).length > 0) {
+      syncWrite("updateTask", () => supabase.from("tasks").update(row).eq("id", id));
+    }
   },
 
   toggleTask(id: string) {
+    const current = loadState().tasks.find((t) => t.id === id);
     setState((prev) => ({
       ...prev,
       tasks: prev.tasks.map((t) =>
         t.id === id ? { ...t, completed: !t.completed } : t,
       ),
     }));
+    if (current) {
+      syncWrite("toggleTask", () =>
+        supabase.from("tasks").update({ completed: !current.completed }).eq("id", id),
+      );
+    }
   },
 
   deleteTask(id: string) {
     setState((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
+    syncWrite("deleteTask", () => supabase.from("tasks").delete().eq("id", id));
   },
 
   /* Projects ---------------------------------------------------------- */
@@ -585,6 +828,20 @@ export const actions = {
       createdAt: nowISO(),
     };
     setState((prev) => ({ ...prev, projects: [...prev.projects, project] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addProject", () =>
+        supabase.from("projects").insert({
+          id: project.id,
+          user_id: userId,
+          name: project.name,
+          description: project.description,
+          color: project.color,
+          archived: project.archived,
+          created_at: project.createdAt,
+        }),
+      );
+    }
     return project;
   },
 
@@ -593,6 +850,14 @@ export const actions = {
       ...prev,
       projects: prev.projects.map((p) => (p.id === id ? { ...p, ...patch } : p)),
     }));
+    const row: Record<string, unknown> = {};
+    if (patch.name !== undefined) row.name = patch.name;
+    if (patch.description !== undefined) row.description = patch.description;
+    if (patch.color !== undefined) row.color = patch.color;
+    if (patch.archived !== undefined) row.archived = patch.archived;
+    if (Object.keys(row).length > 0) {
+      syncWrite("updateProject", () => supabase.from("projects").update(row).eq("id", id));
+    }
   },
 
   deleteProject(id: string) {
@@ -602,6 +867,8 @@ export const actions = {
       // orphaned tasks fall back to no project rather than being deleted
       tasks: prev.tasks.map((t) => (t.projectId === id ? { ...t, projectId: null } : t)),
     }));
+    // The database does the same via ON DELETE SET NULL on tasks.project_id.
+    syncWrite("deleteProject", () => supabase.from("projects").delete().eq("id", id));
   },
 
   /* Goals -------------------------------------------------------------- */
@@ -615,11 +882,26 @@ export const actions = {
       createdAt: nowISO(),
     };
     setState((prev) => ({ ...prev, goals: [...prev.goals, goal] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addGoal", () =>
+        supabase.from("goals").insert({
+          id: goal.id,
+          user_id: userId,
+          title: goal.title,
+          description: goal.description,
+          target_date: goal.targetDate,
+          created_at: goal.createdAt,
+        }),
+      );
+    }
     return goal;
   },
 
   deleteGoal(id: string) {
     setState((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
+    // Milestones are removed by ON DELETE CASCADE.
+    syncWrite("deleteGoal", () => supabase.from("goals").delete().eq("id", id));
   },
 
   addMilestone(goalId: string, title: string) {
@@ -630,9 +912,23 @@ export const actions = {
         g.id === goalId ? { ...g, milestones: [...g.milestones, milestone] } : g,
       ),
     }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addMilestone", () =>
+        supabase.from("milestones").insert({
+          id: milestone.id,
+          user_id: userId,
+          goal_id: goalId,
+          title: milestone.title,
+          done: milestone.done,
+        }),
+      );
+    }
   },
 
   toggleMilestone(goalId: string, milestoneId: string) {
+    const goal = loadState().goals.find((g) => g.id === goalId);
+    const milestone = goal?.milestones.find((m) => m.id === milestoneId);
     setState((prev) => ({
       ...prev,
       goals: prev.goals.map((g) =>
@@ -646,6 +942,11 @@ export const actions = {
           : g,
       ),
     }));
+    if (milestone) {
+      syncWrite("toggleMilestone", () =>
+        supabase.from("milestones").update({ done: !milestone.done }).eq("id", milestoneId),
+      );
+    }
   },
 
   /* Habits -------------------------------------------------------------- */
@@ -657,6 +958,18 @@ export const actions = {
       createdAt: nowISO(),
     };
     setState((prev) => ({ ...prev, habits: [...prev.habits, habit] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addHabit", () =>
+        supabase.from("habits").insert({
+          id: habit.id,
+          user_id: userId,
+          name: habit.name,
+          frequency: habit.frequency,
+          created_at: habit.createdAt,
+        }),
+      );
+    }
     return habit;
   },
 
@@ -666,25 +979,41 @@ export const actions = {
       habits: prev.habits.filter((h) => h.id !== id),
       checkIns: prev.checkIns.filter((c) => c.habitId !== id),
     }));
+    // Check-ins are removed by ON DELETE CASCADE.
+    syncWrite("deleteHabit", () => supabase.from("habits").delete().eq("id", id));
   },
 
   /** Flip the done state of a habit on a given date (default today). */
   toggleCheckIn(habitId: string, date: string = todayKey()) {
-    setState((prev) => {
-      const existing = prev.checkIns.find((c) => c.habitId === habitId && c.date === date);
-      if (existing) {
-        return {
-          ...prev,
-          checkIns: prev.checkIns.map((c) =>
-            c.id === existing.id ? { ...c, done: !c.done } : c,
-          ),
-        };
-      }
-      return {
+    const existing = loadState().checkIns.find(
+      (c) => c.habitId === habitId && c.date === date,
+    );
+    if (existing) {
+      setState((prev) => ({
         ...prev,
-        checkIns: [...prev.checkIns, { id: uid(), habitId, date, done: true }],
-      };
-    });
+        checkIns: prev.checkIns.map((c) =>
+          c.id === existing.id ? { ...c, done: !c.done } : c,
+        ),
+      }));
+      syncWrite("toggleCheckIn", () =>
+        supabase.from("check_ins").update({ done: !existing.done }).eq("id", existing.id),
+      );
+      return;
+    }
+    const checkIn: HabitCheckIn = { id: uid(), habitId, date, done: true };
+    setState((prev) => ({ ...prev, checkIns: [...prev.checkIns, checkIn] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("toggleCheckIn", () =>
+        supabase.from("check_ins").insert({
+          id: checkIn.id,
+          user_id: userId,
+          habit_id: habitId,
+          date,
+          done: true,
+        }),
+      );
+    }
   },
 
   /* Focus sessions ------------------------------------------------------ */
@@ -703,12 +1032,27 @@ export const actions = {
       createdAt: nowISO(),
     };
     setState((prev) => ({ ...prev, focusSessions: [session, ...prev.focusSessions] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addFocusSession", () =>
+        supabase.from("focus_sessions").insert({
+          id: session.id,
+          user_id: userId,
+          task_id: session.taskId,
+          minutes: session.minutes,
+          completed: session.completed,
+          started_at: session.startedAt,
+          created_at: session.createdAt,
+        }),
+      );
+    }
     return session;
   },
 
   /**
    * Wipe the current identity's data. Demo reseeds the tutorial sample
-   * data; real accounts go back to a completely empty workspace.
+   * data; real accounts delete all their rows and go back to a
+   * completely empty workspace.
    */
   resetAll() {
     const session = getSessionSnapshot();
@@ -716,23 +1060,63 @@ export const actions = {
       const fresh = seedState();
       recordDemoSeedIds(fresh);
       setState(() => fresh);
-    } else {
-      setState(() => EMPTY_STATE);
+      return;
+    }
+    setState(() => EMPTY_STATE);
+    const userId = currentAccountId();
+    if (userId) {
+      // Children first where foreign keys need it; the rest cascade.
+      const tables = [
+        "check_ins",
+        "milestones",
+        "focus_sessions",
+        "tasks",
+        "goals",
+        "habits",
+        "projects",
+      ] as const;
+      void (async () => {
+        for (const table of tables) {
+          const { error } = await supabase
+            .from(table)
+            .delete()
+            .eq("user_id", userId);
+          if (error) {
+            console.error(`[velora] resetAll: failed to clear ${table}:`, error.message);
+          }
+        }
+      })();
     }
   },
 };
 
 export type VeloraActions = typeof actions;
 
-/* ------------------------------------------------------------------ hook */
+/* ------------------------------------------------------------------ hooks */
 
 /**
  * Read the whole store + actions. Re-renders the component on any change.
- * During SSR / first paint the state is empty; real data appears on mount.
+ * During SSR / first paint the state is empty; real data appears on mount
+ * (for accounts, once the Supabase load lands).
  */
 export function useVelora(): { state: VeloraState; actions: VeloraActions } {
   const current = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   return { state: current, actions };
+}
+
+function getDataReadySnapshot(): boolean {
+  const session = getSessionSnapshot();
+  if (!session || session.kind === "demo") return true;
+  return accountLoadedFor === session.accountId;
+}
+
+/**
+ * Is the current identity's data ready to show? Demo and signed-out are
+ * always ready; an account is ready once its Supabase rows have loaded.
+ * The app shell uses this to show a subtle loading state meanwhile.
+ */
+export function useDataReady(): boolean {
+  return useSyncExternalStore(subscribe, getDataReadySnapshot, () => true);
 }
 
 /* ------------------------------------------------------- computed helpers */

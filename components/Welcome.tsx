@@ -3,10 +3,12 @@
 import { useState, type FormEvent } from "react";
 import PasswordField from "@/components/PasswordField";
 import {
-  completeTotpSignIn,
   enterDemo,
   signIn,
+  signOut,
   signUp,
+  useMfaPending,
+  verifyMfaSignIn,
   type AccountType,
 } from "@/lib/auth";
 
@@ -17,8 +19,10 @@ import {
  *  1. Demo         — tutorial workspace with sample data, no sign-up.
  *  2. Regular      — personal account; workspace starts completely EMPTY.
  *  3. Organization — business account; EMPTY workspace + team features.
- * Plus a sign-in form for existing accounts (with a 2-Step Verification
- * code step when the account has it enabled).
+ * Plus a sign-in form for existing accounts. Accounts are Supabase Auth
+ * accounts: sign-up may require confirming the email address first, and
+ * sign-in has a second step (authenticator code) when the account has
+ * 2-Step Verification enabled.
  */
 
 type CardKind = "demo" | "regular" | "organization";
@@ -35,8 +39,18 @@ function ErrorNote({ message }: { message: string }) {
   );
 }
 
+function OkNote({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <p className="rounded-control border border-[#7fae8d]/40 bg-[#7fae8d]/10 px-3 py-2 text-sm text-[#b5d3bc]">
+      {message}
+    </p>
+  );
+}
+
 export default function Welcome() {
   const [openCard, setOpenCard] = useState<CardKind | null>(null);
+  const mfaPending = useMfaPending();
 
   /* create-account form state (shared by Regular / Organization) */
   const [name, setName] = useState("");
@@ -44,56 +58,79 @@ export default function Welcome() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [createError, setCreateError] = useState("");
+  const [createNotice, setCreateNotice] = useState("");
+  const [creating, setCreating] = useState(false);
 
   /* sign-in state, incl. the 2-Step Verification second step */
   const [signInEmail, setSignInEmail] = useState("");
   const [signInPassword, setSignInPassword] = useState("");
   const [signInError, setSignInError] = useState("");
-  const [pendingTotpAccountId, setPendingTotpAccountId] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
   const [totpCode, setTotpCode] = useState("");
   const [totpError, setTotpError] = useState("");
+  const [verifying, setVerifying] = useState(false);
 
   const toggleCard = (kind: CardKind) => {
     setCreateError("");
+    setCreateNotice("");
     setOpenCard((current) => (current === kind ? null : kind));
   };
 
-  const handleCreate = (e: FormEvent, type: AccountType) => {
+  const handleCreate = async (e: FormEvent, type: AccountType) => {
     e.preventDefault();
-    const result = signUp({
+    setCreateError("");
+    setCreateNotice("");
+    setCreating(true);
+    const result = await signUp({
       name,
       email,
       password,
       type,
       orgName: type === "organization" ? orgName : undefined,
     });
-    if (!result.ok) {
+    setCreating(false);
+    if (result.status === "error") {
       setCreateError(result.message);
+    } else if (result.status === "confirm-email") {
+      // Account created, but no session until the email is confirmed.
+      setCreateNotice(result.message);
+      setSignInEmail(email);
+      setOpenCard(null);
     }
-    // On success the session is set and the app shell replaces this gate.
+    // "signed-in" → session set → the app shell replaces this gate.
   };
 
-  const handleSignIn = (e: FormEvent) => {
+  const handleSignIn = async (e: FormEvent) => {
     e.preventDefault();
     setSignInError("");
-    const result = signIn(signInEmail, signInPassword);
+    setSigningIn(true);
+    const result = await signIn(signInEmail, signInPassword);
+    setSigningIn(false);
     if (result.status === "error") {
       setSignInError(result.message);
-    } else if (result.status === "needs-totp") {
-      setPendingTotpAccountId(result.accountId);
+    } else if (result.status === "needs-mfa") {
       setTotpCode("");
       setTotpError("");
     }
     // status "ok" → session set → shell takes over.
   };
 
-  const handleTotpSubmit = (e: FormEvent) => {
+  const handleTotpSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!pendingTotpAccountId) return;
-    const result = completeTotpSignIn(pendingTotpAccountId, totpCode);
+    setTotpError("");
+    setVerifying(true);
+    const result = await verifyMfaSignIn(totpCode);
+    setVerifying(false);
     if (!result.ok) {
       setTotpError(result.message);
     }
+    // On success the MFA gate lifts and the shell takes over.
+  };
+
+  const handleBackFromTotp = async () => {
+    setTotpError("");
+    setTotpCode("");
+    await signOut();
   };
 
   const cardShell = (kind: CardKind) =>
@@ -181,8 +218,8 @@ export default function Welcome() {
                 <PasswordField value={password} onChange={setPassword} placeholder="Create a password" autoComplete="new-password" showStrength ariaLabel="Create a password" />
               </div>
               <ErrorNote message={createError} />
-              <button type="submit" className="btn-silver px-4 py-2 text-sm">
-                Create account — start empty
+              <button type="submit" className="btn-silver px-4 py-2 text-sm" disabled={creating}>
+                {creating ? "Creating…" : "Create account — start empty"}
               </button>
             </form>
           )}
@@ -222,12 +259,16 @@ export default function Welcome() {
                 <PasswordField value={password} onChange={setPassword} placeholder="Create a password" autoComplete="new-password" showStrength ariaLabel="Create a password" />
               </div>
               <ErrorNote message={createError} />
-              <button type="submit" className="btn-silver px-4 py-2 text-sm">
-                Create organization — start empty
+              <button type="submit" className="btn-silver px-4 py-2 text-sm" disabled={creating}>
+                {creating ? "Creating…" : "Create organization — start empty"}
               </button>
             </form>
           )}
         </section>
+      </div>
+
+      <div className="mt-6 w-full max-w-md">
+        <OkNote message={createNotice} />
       </div>
 
       {/* Sign in */}
@@ -236,7 +277,7 @@ export default function Welcome() {
           Already have an account? Sign in
         </h2>
 
-        {pendingTotpAccountId === null ? (
+        {!mfaPending ? (
           <form className="mt-4 flex flex-col gap-3" onSubmit={handleSignIn}>
             <div>
               <label className={labelCls} htmlFor="signin-email">Email</label>
@@ -247,16 +288,15 @@ export default function Welcome() {
               <PasswordField value={signInPassword} onChange={setSignInPassword} placeholder="Your password" autoComplete="current-password" ariaLabel="Your password" />
             </div>
             <ErrorNote message={signInError} />
-            <button type="submit" className="btn-ghost px-4 py-2 text-sm">
-              Sign in
+            <button type="submit" className="btn-ghost px-4 py-2 text-sm" disabled={signingIn}>
+              {signingIn ? "Signing in…" : "Sign in"}
             </button>
           </form>
         ) : (
           <form className="mt-4 flex flex-col gap-3" onSubmit={handleTotpSubmit}>
             <p className="text-sm leading-relaxed text-mist-secondary">
               <span className="font-medium text-mist-primary">2-Step Verification.</span>{" "}
-              Enter the 6-digit code from your authenticator app — or one of
-              your one-time recovery codes.
+              Enter the 6-digit code from your authenticator app.
             </p>
             <div>
               <label className={labelCls} htmlFor="signin-code">Authentication code</label>
@@ -273,16 +313,13 @@ export default function Welcome() {
             </div>
             <ErrorNote message={totpError} />
             <div className="flex gap-2">
-              <button type="submit" className="btn-silver flex-1 px-4 py-2 text-sm">
-                Verify &amp; sign in
+              <button type="submit" className="btn-silver flex-1 px-4 py-2 text-sm" disabled={verifying}>
+                {verifying ? "Verifying…" : "Verify & sign in"}
               </button>
               <button
                 type="button"
                 className="btn-ghost px-4 py-2 text-sm"
-                onClick={() => {
-                  setPendingTotpAccountId(null);
-                  setTotpError("");
-                }}
+                onClick={handleBackFromTotp}
               >
                 Back
               </button>
@@ -292,8 +329,9 @@ export default function Welcome() {
       </section>
 
       <p className="mt-6 max-w-md text-center text-xs leading-relaxed text-mist-faint">
-        Accounts are stored locally on this device for now. Real accounts
-        always start with an empty workspace — sample data lives only in the Demo.
+        Accounts are secured by Supabase — your data is stored online and
+        syncs across your devices. Real accounts always start with an empty
+        workspace — sample data lives only in the Demo.
       </p>
     </div>
   );

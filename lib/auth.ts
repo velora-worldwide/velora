@@ -1,27 +1,32 @@
 "use client";
 
 /**
- * VELORA — local accounts & sessions (Phase 1).
- *
- * Local-only auth for now: accounts live in localStorage and passwords are
- * stored as-is on the device (this is a pre-Supabase local build — when the
- * backend lands, accounts move server-side with properly hashed passwords
- * and the same UI/session shapes keep working).
+ * VELORA — accounts & sessions (Supabase Auth).
  *
  * Three ways in, per the product decision:
  *  - Demo        — a tutorial workspace with sample data, no sign-up.
- *  - Regular     — a personal account; its workspace starts EMPTY.
- *  - Organization — a business account; workspace starts EMPTY, plus the
- *                   Team area and business features.
+ *                  Stays EXACTLY local: a flag in localStorage, a seeded
+ *                  local data bucket, no Supabase involvement at all.
+ *  - Regular     — a personal Supabase account; its workspace starts EMPTY.
+ *  - Organization — a business Supabase account; workspace starts EMPTY,
+ *                   plus the Team area and business features.
  *
- * Accounts can also enable 2-Step Verification (TOTP, see lib/totp.ts).
- * Recovery codes are stored as simple hashes (see hashRecoveryCode) —
- * fine for a local demo store; a real backend would use a slow password
- * hash (bcrypt/argon2) server-side.
+ * Real accounts live in Supabase Auth (email + password, server-side
+ * hashing). Display info (name, account type, organization name) comes
+ * from the `profiles` row, which a database trigger creates from the
+ * sign-up metadata (name / account_type / org_name).
+ *
+ * 2-Step Verification uses Supabase Auth MFA (authenticator-app TOTP):
+ * see the MFA section below. Supabase MFA has no recovery codes.
+ *
+ * The hook shapes (`useSession`, `useCurrentAccount`) and the `Session`
+ * type are unchanged from the local build, so components and the data
+ * store keep working as before.
  */
 
 import { useSyncExternalStore } from "react";
-import { generateTotpSecret, otpauthUri, verifyTotp } from "./totp";
+import type { User } from "@supabase/supabase-js";
+import { supabase } from "./supabase";
 
 /* ------------------------------------------------------------------ types */
 
@@ -31,163 +36,258 @@ export interface Account {
   id: string;
   name: string;
   email: string;
-  /** Local build only — never do this with a real backend. */
-  password: string;
   type: AccountType;
   /** Organization accounts only. */
   orgName?: string;
   createdAt: string;
-  /* 2-Step Verification */
-  totpSecret: string | null;
-  totpEnabled: boolean;
-  /** Hashed one-time recovery codes (see hashRecoveryCode). */
-  recoveryCodes: string[];
 }
 
 export type Session = { kind: "demo" } | { kind: "account"; accountId: string };
 
-/* -------------------------------------------------------------- storage */
+interface ProfileRow {
+  id: string;
+  name: string;
+  account_type: AccountType;
+  org_name: string | null;
+  created_at: string;
+}
 
-const ACCOUNTS_KEY = "velora-accounts-v1";
-const SESSION_KEY = "velora-session-v1";
+/* ------------------------------------------------------------- auth state
+ *
+ * One module-level state object behind useSyncExternalStore:
+ *  - `demo`       — the local demo flag (localStorage).
+ *  - `user`       — the Supabase Auth user, once restored/changed.
+ *  - `profile`    — the user's profiles row (display info).
+ *  - `mfaPending` — password sign-in succeeded but the account requires
+ *                   an MFA code (aal2) that hasn't been given yet. While
+ *                   pending, the derived session is null, so the app
+ *                   shell stays closed and Welcome shows the code step.
+ *  - `ready`      — the initial Supabase session restore has finished.
+ */
 
-function uid(): string {
-  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
-    return crypto.randomUUID();
+interface AuthState {
+  ready: boolean;
+  demo: boolean;
+  user: User | null;
+  profile: ProfileRow | null;
+  mfaPending: boolean;
+}
+
+const DEMO_SESSION_KEY = "velora-session-v1"; // legacy key, now demo-only
+
+const authState: AuthState = {
+  ready: false,
+  demo: false,
+  user: null,
+  profile: null,
+  mfaPending: false,
+};
+
+let derivedSession: Session | null = null;
+let derivedAccount: Account | null = null;
+const listeners = new Set<() => void>();
+
+function computeSession(): Session | null {
+  if (authState.demo) return { kind: "demo" };
+  if (authState.user && !authState.mfaPending) {
+    return { kind: "account", accountId: authState.user.id };
   }
-  return `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return null;
 }
 
-const nowISO = () => new Date().toISOString();
-
-/* ------------------------------------------------------- accounts store */
-
-let accountsCache: Account[] | null = null;
-const accountListeners = new Set<() => void>();
-
-function loadAccounts(): Account[] {
-  if (accountsCache) return accountsCache;
-  try {
-    const raw = window.localStorage.getItem(ACCOUNTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Account[];
-      if (Array.isArray(parsed)) {
-        accountsCache = parsed;
-        return accountsCache;
-      }
-    }
-  } catch {
-    // storage unavailable/corrupt — start fresh
-  }
-  accountsCache = [];
-  return accountsCache;
-}
-
-function saveAccounts(next: Account[]) {
-  accountsCache = next;
-  try {
-    window.localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(next));
-  } catch {
-    // storage full/unavailable — accounts still live in memory
-  }
-  accountListeners.forEach((listener) => listener());
-}
-
-function updateAccount(id: string, patch: Partial<Account>): Account | null {
-  const accounts = loadAccounts();
-  const target = accounts.find((a) => a.id === id);
-  if (!target) return null;
-  const updated = { ...target, ...patch };
-  saveAccounts(accounts.map((a) => (a.id === id ? updated : a)));
-  return updated;
-}
-
-function subscribeAccounts(listener: () => void): () => void {
-  accountListeners.add(listener);
-  return () => {
-    accountListeners.delete(listener);
+function computeAccount(): Account | null {
+  const { user, profile } = authState;
+  if (!user) return null;
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const name =
+    profile?.name ||
+    (typeof meta.name === "string" ? meta.name : "") ||
+    user.email?.split("@")[0] ||
+    "Account";
+  const type: AccountType =
+    profile?.account_type ??
+    (meta.account_type === "organization" ? "organization" : "regular");
+  const orgName =
+    profile?.org_name ??
+    (typeof meta.org_name === "string" ? meta.org_name : undefined) ??
+    undefined;
+  return {
+    id: user.id,
+    name,
+    email: user.email ?? "",
+    type,
+    orgName: type === "organization" ? orgName : undefined,
+    createdAt: profile?.created_at ?? user.created_at,
   };
 }
 
-const EMPTY_ACCOUNTS: Account[] = [];
+/** Recompute derived values (keeping stable references) and notify. */
+function emit() {
+  const nextSession = computeSession();
+  const sessionChanged =
+    nextSession?.kind !== derivedSession?.kind ||
+    (nextSession?.kind === "account" &&
+      derivedSession?.kind === "account" &&
+      nextSession.accountId !== derivedSession.accountId) ||
+    (nextSession === null) !== (derivedSession === null);
+  if (sessionChanged) derivedSession = nextSession;
 
-function getAccountsSnapshot(): Account[] {
-  return loadAccounts();
+  const nextAccount = computeAccount();
+  const accountChanged =
+    JSON.stringify(nextAccount) !== JSON.stringify(derivedAccount);
+  if (accountChanged) derivedAccount = nextAccount;
+
+  listeners.forEach((listener) => listener());
 }
 
-function getAccountsServerSnapshot(): Account[] {
-  return EMPTY_ACCOUNTS;
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
-/** All local accounts (rarely needed outside auth/settings). */
-export function useAccounts(): Account[] {
-  return useSyncExternalStore(
-    subscribeAccounts,
-    getAccountsSnapshot,
-    getAccountsServerSnapshot,
-  );
-}
+/* ------------------------------------------------------------ demo (local) */
 
-export function getAccountById(id: string): Account | null {
-  return loadAccounts().find((a) => a.id === id) ?? null;
-}
-
-export function findAccountByEmail(email: string): Account | null {
-  const clean = email.trim().toLowerCase();
-  return loadAccounts().find((a) => a.email.toLowerCase() === clean) ?? null;
-}
-
-/* -------------------------------------------------------- session store */
-
-let sessionCache: Session | null = null;
-let sessionLoaded = false;
-const sessionListeners = new Set<() => void>();
-
-function loadSession(): Session | null {
-  if (sessionLoaded) return sessionCache;
-  sessionLoaded = true;
+function loadDemoFlag(): boolean {
   try {
-    const raw = window.localStorage.getItem(SESSION_KEY);
+    const raw = window.localStorage.getItem(DEMO_SESSION_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Session;
-      if (parsed && (parsed.kind === "demo" || parsed.kind === "account")) {
-        sessionCache = parsed;
-        return sessionCache;
-      }
+      return parsed?.kind === "demo";
     }
   } catch {
-    // fall through — no session
+    // storage unavailable — no demo session
   }
-  sessionCache = null;
-  return sessionCache;
+  return false;
 }
 
-function setSession(next: Session | null) {
-  sessionCache = next;
-  sessionLoaded = true;
+function persistDemoFlag() {
   try {
-    if (next) {
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    if (authState.demo) {
+      window.localStorage.setItem(DEMO_SESSION_KEY, JSON.stringify({ kind: "demo" }));
     } else {
-      window.localStorage.removeItem(SESSION_KEY);
+      window.localStorage.removeItem(DEMO_SESSION_KEY);
     }
   } catch {
-    // storage unavailable — session still lives in memory
+    // storage unavailable — demo flag still lives in memory
   }
-  sessionListeners.forEach((listener) => listener());
 }
+
+export function enterDemo() {
+  authState.demo = true;
+  persistDemoFlag();
+  emit();
+}
+
+export function exitDemo() {
+  authState.demo = false;
+  persistDemoFlag();
+  emit();
+}
+
+/* ------------------------------------------------------- supabase plumbing */
+
+let initialized = false;
+let profileFetchFor: string | null = null;
+
+async function fetchProfile(userId: string) {
+  if (profileFetchFor === userId && authState.profile?.id === userId) return;
+  profileFetchFor = userId;
+  const { data, error } = await supabase
+    .from("profiles")
+    .select("id, name, account_type, org_name, created_at")
+    .eq("id", userId)
+    .single();
+  if (profileFetchFor !== userId) return; // superseded by a newer user
+  if (error) {
+    // The trigger normally creates the row at sign-up; if it's missing we
+    // fall back to auth metadata for display (see computeAccount).
+    console.error("[velora] failed to load profile:", error.message);
+    return;
+  }
+  authState.profile = data as ProfileRow;
+  emit();
+}
+
+/**
+ * If the signed-in user has a verified TOTP factor but this session is
+ * only aal1, an MFA code is still owed before the shell may open.
+ */
+async function refreshMfaPending() {
+  if (!authState.user) {
+    if (authState.mfaPending) {
+      authState.mfaPending = false;
+      emit();
+    }
+    return;
+  }
+  const { data, error } =
+    await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (error || !data) return;
+  const pending =
+    data.nextLevel === "aal2" && data.currentLevel !== "aal2";
+  if (pending !== authState.mfaPending) {
+    authState.mfaPending = pending;
+    emit();
+  }
+}
+
+function handleUser(user: User | null) {
+  const prevId = authState.user?.id ?? null;
+  authState.user = user;
+  if (!user) {
+    authState.profile = null;
+    authState.mfaPending = false;
+    profileFetchFor = null;
+  } else if (user.id !== prevId) {
+    authState.profile = null;
+    void fetchProfile(user.id);
+    void refreshMfaPending();
+  }
+  emit();
+}
+
+function initAuth() {
+  if (initialized || typeof window === "undefined") return;
+  initialized = true;
+  authState.demo = loadDemoFlag();
+
+  void supabase.auth.getSession().then(({ data }) => {
+    handleUser(data.session?.user ?? null);
+    authState.ready = true;
+    if (data.session?.user) void refreshMfaPending();
+    emit();
+  });
+
+  supabase.auth.onAuthStateChange((event, session) => {
+    handleUser(session?.user ?? null);
+    if (
+      event === "SIGNED_IN" ||
+      event === "INITIAL_SESSION" ||
+      event === "MFA_CHALLENGE_VERIFIED"
+    ) {
+      void refreshMfaPending();
+    }
+    if (event === "SIGNED_OUT") {
+      authState.mfaPending = false;
+    }
+    emit();
+  });
+}
+
+/* ------------------------------------------------------------ session API */
 
 /** Subscribe to session changes (used by the data store to swap buckets). */
 export function subscribeSession(listener: () => void): () => void {
-  sessionListeners.add(listener);
-  return () => {
-    sessionListeners.delete(listener);
-  };
+  initAuth();
+  return subscribe(listener);
 }
 
 /** Current session snapshot (stable reference between changes). */
 export function getSessionSnapshot(): Session | null {
-  return loadSession();
+  initAuth();
+  return derivedSession;
 }
 
 function getSessionServerSnapshot(): Session | null {
@@ -196,6 +296,7 @@ function getSessionServerSnapshot(): Session | null {
 
 /** React hook: the current session, or null when signed out. */
 export function useSession(): Session | null {
+  initAuth();
   return useSyncExternalStore(
     subscribeSession,
     getSessionSnapshot,
@@ -205,25 +306,37 @@ export function useSession(): Session | null {
 
 /** React hook: the signed-in account for an account session, else null. */
 export function useCurrentAccount(): Account | null {
-  const session = useSession();
-  const accounts = useAccounts();
-  if (!session || session.kind !== "account") return null;
-  return accounts.find((a) => a.id === session.accountId) ?? null;
+  initAuth();
+  return useSyncExternalStore(
+    subscribe,
+    () => derivedAccount,
+    () => null,
+  );
+}
+
+/** React hook: has the initial Supabase session restore finished? */
+export function useAuthReady(): boolean {
+  initAuth();
+  return useSyncExternalStore(
+    subscribe,
+    () => authState.ready,
+    () => false,
+  );
+}
+
+/** React hook: is an MFA code still owed before the shell can open? */
+export function useMfaPending(): boolean {
+  initAuth();
+  return useSyncExternalStore(
+    subscribe,
+    () => authState.mfaPending,
+    () => false,
+  );
 }
 
 /** Non-hook accessor for the current session. */
 export function currentSession(): Session | null {
-  return loadSession();
-}
-
-/* ------------------------------------------------------------ demo mode */
-
-export function enterDemo() {
-  setSession({ kind: "demo" });
-}
-
-export function exitDemo() {
-  setSession(null);
+  return getSessionSnapshot();
 }
 
 /* -------------------------------------------------------------- sign up */
@@ -236,225 +349,292 @@ export interface SignUpInput {
   orgName?: string;
 }
 
-export type AuthResult =
-  | { ok: true; account: Account }
-  | { ok: false; message: string };
+export type SignUpResult =
+  | { status: "signed-in" }
+  | { status: "confirm-email"; message: string }
+  | { status: "error"; message: string };
 
-export function signUp(input: SignUpInput): AuthResult {
+export async function signUp(input: SignUpInput): Promise<SignUpResult> {
   const name = input.name.trim();
   const email = input.email.trim();
-  if (!name) return { ok: false, message: "Please enter your name." };
+  if (!name) return { status: "error", message: "Please enter your name." };
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { ok: false, message: "Please enter a valid email address." };
+    return { status: "error", message: "Please enter a valid email address." };
   }
   if (input.password.length < 6) {
-    return { ok: false, message: "Password must be at least 6 characters." };
+    return { status: "error", message: "Password must be at least 6 characters." };
   }
   if (input.type === "organization" && !input.orgName?.trim()) {
-    return { ok: false, message: "Please enter your organization name." };
+    return { status: "error", message: "Please enter your organization name." };
   }
-  if (findAccountByEmail(email)) {
+
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password: input.password,
+    options: {
+      data: {
+        name,
+        account_type: input.type,
+        org_name: input.type === "organization" ? input.orgName?.trim() : null,
+      },
+    },
+  });
+  if (error) {
+    return { status: "error", message: friendlyAuthError(error.message) };
+  }
+  // Supabase returns a user with no identities when the email is taken
+  // but confirmation is on (it deliberately avoids leaking which).
+  if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
     return {
-      ok: false,
+      status: "error",
       message: "An account with this email already exists. Try signing in.",
     };
   }
-  const account: Account = {
-    id: uid(),
-    name,
-    email,
-    password: input.password,
-    type: input.type,
-    orgName: input.type === "organization" ? input.orgName?.trim() : undefined,
-    createdAt: nowISO(),
-    totpSecret: null,
-    totpEnabled: false,
-    recoveryCodes: [],
-  };
-  saveAccounts([...loadAccounts(), account]);
-  setSession({ kind: "account", accountId: account.id });
-  return { ok: true, account };
+  if (!data.session) {
+    // Email confirmation is enabled: the account exists but no session
+    // until the user clicks the link in their inbox.
+    return {
+      status: "confirm-email",
+      message:
+        "Account created — check your email to confirm your account, then sign in.",
+    };
+  }
+  // Session returned: onAuthStateChange signs the user in.
+  return { status: "signed-in" };
 }
 
 /* -------------------------------------------------------------- sign in */
 
 export type SignInResult =
-  | { status: "ok"; account: Account }
-  | { status: "needs-totp"; accountId: string }
+  | { status: "ok" }
+  | { status: "needs-mfa" }
   | { status: "error"; message: string };
 
 /**
  * Step 1 of sign-in: email + password. If the account has 2-Step
- * Verification on, no session is created yet — the caller must collect a
- * code and call completeTotpSignIn().
+ * Verification on, the Supabase session exists only at aal1 — the result
+ * is "needs-mfa" and the shell stays closed until verifyMfaSignIn().
  */
-export function signIn(email: string, password: string): SignInResult {
-  const account = findAccountByEmail(email);
-  if (!account || account.password !== password) {
-    return { status: "error", message: "Email or password doesn't match our records." };
+export async function signIn(email: string, password: string): Promise<SignInResult> {
+  const { error } = await supabase.auth.signInWithPassword({
+    email: email.trim(),
+    password,
+  });
+  if (error) {
+    return { status: "error", message: friendlyAuthError(error.message) };
   }
-  if (account.totpEnabled) {
-    return { status: "needs-totp", accountId: account.id };
-  }
-  setSession({ kind: "account", accountId: account.id });
-  return { status: "ok", account };
+  await refreshMfaPending();
+  return authState.mfaPending ? { status: "needs-mfa" } : { status: "ok" };
 }
 
-/** Step 2 of sign-in (2FA accounts only): TOTP code or a recovery code. */
-export function completeTotpSignIn(
-  accountId: string,
+/** Step 2 of sign-in (MFA accounts only): a 6-digit authenticator code. */
+export async function verifyMfaSignIn(
   code: string,
-): { ok: true } | { ok: false; message: string } {
-  const account = getAccountById(accountId);
-  if (!account) return { ok: false, message: "Account not found. Please sign in again." };
-  if (!checkTotpOrRecovery(account, code)) {
-    return { ok: false, message: "That code isn't valid. Check your authenticator app and try again." };
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const factor = await getVerifiedTotpFactor();
+  if (!factor) {
+    return { ok: false, message: "No authenticator is set up on this account." };
   }
-  setSession({ kind: "account", accountId: account.id });
+  return challengeAndVerify(factor.id, code);
+}
+
+export async function signOut() {
+  authState.demo = false;
+  persistDemoFlag();
+  await supabase.auth.signOut();
+  authState.user = null;
+  authState.profile = null;
+  authState.mfaPending = false;
+  profileFetchFor = null;
+  emit();
+}
+
+/* ------------------------------------------------- 2-Step Verification
+ * Supabase Auth MFA (TOTP). Supabase provides NO recovery codes for MFA:
+ * if a user loses their authenticator, the honest backup is an
+ * authenticator app with its own backup/sync, or a support reset.
+ */
+
+export interface TotpFactorInfo {
+  id: string;
+  friendlyName: string | null;
+}
+
+interface MfaFactor {
+  id: string;
+  factor_type: string;
+  status: string;
+  friendly_name?: string;
+}
+
+/** The account's verified TOTP factor, if 2-Step Verification is on. */
+export async function getVerifiedTotpFactor(): Promise<TotpFactorInfo | null> {
+  const { data, error } = await supabase.auth.mfa.listFactors();
+  if (error || !data) {
+    if (error) console.error("[velora] listFactors failed:", error.message);
+    return null;
+  }
+  const all = (data.all ?? []) as MfaFactor[];
+  const factor =
+    all.find((f) => f.factor_type === "totp" && f.status === "verified") ??
+    (data.totp ?? []).find((f: MfaFactor) => f.status === "verified");
+  if (!factor) return null;
+  return { id: factor.id, friendlyName: factor.friendly_name ?? null };
+}
+
+async function challengeAndVerify(
+  factorId: string,
+  code: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const clean = code.trim();
+  if (!/^\d{6}$/.test(clean)) {
+    return { ok: false, message: "Enter the 6-digit code from your authenticator app." };
+  }
+  const { data: challenge, error: challengeError } =
+    await supabase.auth.mfa.challenge({ factorId });
+  if (challengeError || !challenge) {
+    return {
+      ok: false,
+      message: friendlyAuthError(challengeError?.message ?? "Could not start verification."),
+    };
+  }
+  const { error: verifyError } = await supabase.auth.mfa.verify({
+    factorId,
+    challengeId: challenge.id,
+    code: clean,
+  });
+  if (verifyError) {
+    return {
+      ok: false,
+      message: "That code isn't valid. Check your authenticator app and try again.",
+    };
+  }
+  // Session is now aal2 — the pending gate lifts.
+  authState.mfaPending = false;
+  emit();
   return { ok: true };
 }
 
-export function signOut() {
-  setSession(null);
-}
+export type EnrollTotpResult =
+  | { ok: true; factorId: string; qrCode: string; secret: string; uri: string }
+  | { ok: false; message: string };
 
-/* ------------------------------------------------------- recovery codes */
-
-/**
- * Demo-grade hash for recovery codes (FNV-1a, double pass, salted with the
- * account id). Recovery codes are high-entropy random strings, so a fast
- * hash is acceptable for this local store — a real backend would store
- * them with a slow password hash server-side.
- */
-function hashRecoveryCode(code: string, accountId: string): string {
-  const normalized = code.toUpperCase().replace(/[\s-]/g, "");
-  const input = `${accountId}:${normalized}`;
-  const fnv = (seed: number) => {
-    let hash = seed;
-    for (let i = 0; i < input.length; i++) {
-      hash ^= input.charCodeAt(i);
-      hash = Math.imul(hash, 0x01000193);
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0");
-  };
-  return fnv(0x811c9dc5) + fnv(0x01000193);
-}
-
-function randomCodeChunk(): string {
-  const bytes = new Uint8Array(2);
-  if (typeof crypto !== "undefined" && "getRandomValues" in crypto) {
-    crypto.getRandomValues(bytes);
-  } else {
-    bytes[0] = Math.floor(Math.random() * 256);
-    bytes[1] = Math.floor(Math.random() * 256);
+/** Begin MFA setup: enroll a TOTP factor (not active until confirmed). */
+export async function enrollTotp(): Promise<EnrollTotpResult> {
+  // Clean up any stale unverified factors so re-trying setup just works.
+  const { data: existing } = await supabase.auth.mfa.listFactors();
+  const unverified = ((existing?.all ?? []) as MfaFactor[]).filter(
+    (f) => f.factor_type === "totp" && f.status === "unverified",
+  );
+  for (const f of unverified) {
+    await supabase.auth.mfa.unenroll({ factorId: f.id });
   }
-  return ((bytes[0] << 8) | bytes[1]).toString(16).toUpperCase().padStart(4, "0");
-}
 
-/** Generate `count` fresh one-time recovery codes like "A1B2-C3D4". */
-export function generateRecoveryCodes(count = 8): string[] {
-  return Array.from({ length: count }, () => `${randomCodeChunk()}-${randomCodeChunk()}`);
-}
-
-/**
- * Check a code against an account: a live TOTP code, or an unused recovery
- * code (which is consumed on success so it can never be reused).
- */
-export function checkTotpOrRecovery(account: Account, code: string): boolean {
-  const clean = code.trim();
-  if (account.totpEnabled && account.totpSecret && verifyTotp(account.totpSecret, clean)) {
-    return true;
-  }
-  const hashed = hashRecoveryCode(clean, account.id);
-  const idx = account.recoveryCodes.indexOf(hashed);
-  if (idx !== -1) {
-    const remaining = [...account.recoveryCodes];
-    remaining.splice(idx, 1);
-    updateAccount(account.id, { recoveryCodes: remaining });
-    return true;
-  }
-  return false;
-}
-
-/* ------------------------------------------------- 2-Step Verification */
-
-/** Begin setup: generate (but don't enable) a secret. Returns what to show the user. */
-export function beginTotpSetup(
-  accountId: string,
-): { ok: true; secret: string; uri: string } | { ok: false; message: string } {
-  const account = getAccountById(accountId);
-  if (!account) return { ok: false, message: "Account not found." };
-  const secret = generateTotpSecret();
-  updateAccount(accountId, { totpSecret: secret });
-  return { ok: true, secret, uri: otpauthUri(secret, account.email) };
-}
-
-/**
- * Confirm setup with a live code from the authenticator app. On success
- * 2FA turns on and 8 one-time recovery codes are generated — the plain
- * codes are returned ONCE so the UI can show them; only hashes are stored.
- */
-export function confirmTotpSetup(
-  accountId: string,
-  code: string,
-): { ok: true; recoveryCodes: string[] } | { ok: false; message: string } {
-  const account = getAccountById(accountId);
-  if (!account || !account.totpSecret) {
-    return { ok: false, message: "Start the setup again to get a new key." };
-  }
-  if (!verifyTotp(account.totpSecret, code.trim())) {
-    return { ok: false, message: "That code doesn't match. Wait for a fresh code and try again." };
-  }
-  const plain = generateRecoveryCodes(8);
-  updateAccount(accountId, {
-    totpEnabled: true,
-    recoveryCodes: plain.map((c) => hashRecoveryCode(c, accountId)),
+  const { data, error } = await supabase.auth.mfa.enroll({
+    factorType: "totp",
+    friendlyName: "Authenticator app",
+    issuer: "VELORA",
   });
-  return { ok: true, recoveryCodes: plain };
-}
-
-/** Cancel a pending (not yet confirmed) setup. */
-export function cancelTotpSetup(accountId: string) {
-  const account = getAccountById(accountId);
-  if (account && !account.totpEnabled) {
-    updateAccount(accountId, { totpSecret: null });
+  if (error || !data) {
+    return {
+      ok: false,
+      message: friendlyAuthError(error?.message ?? "Could not start setup."),
+    };
   }
+  return {
+    ok: true,
+    factorId: data.id,
+    qrCode: data.totp.qr_code,
+    secret: data.totp.secret,
+    uri: data.totp.uri,
+  };
 }
 
-/** Disable 2FA — requires a live TOTP code or an unused recovery code. */
-export function disableTotp(
-  accountId: string,
+/** Confirm MFA setup with a live code — this turns 2-Step Verification on. */
+export async function confirmTotpEnrollment(
+  factorId: string,
   code: string,
-): { ok: true } | { ok: false; message: string } {
-  const account = getAccountById(accountId);
-  if (!account) return { ok: false, message: "Account not found." };
-  if (!checkTotpOrRecovery(account, code)) {
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  return challengeAndVerify(factorId, code);
+}
+
+/** Cancel a pending (not yet confirmed) MFA setup. */
+export async function cancelTotpEnrollment(factorId: string) {
+  const { error } = await supabase.auth.mfa.unenroll({ factorId });
+  if (error) console.error("[velora] cancel enroll failed:", error.message);
+}
+
+/**
+ * Turn 2-Step Verification off. Supabase requires an aal2 session to
+ * unenroll a verified factor, so first challenge + verify with a current
+ * code (which elevates this session), then unenroll.
+ */
+export async function disableTotp(
+  factorId: string,
+  code: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const verified = await challengeAndVerify(factorId, code);
+  if (!verified.ok) {
     return { ok: false, message: "That code isn't valid, so 2-Step Verification stays on." };
   }
-  updateAccount(accountId, { totpEnabled: false, totpSecret: null, recoveryCodes: [] });
+  const { error } = await supabase.auth.mfa.unenroll({ factorId });
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
   return { ok: true };
-}
-
-/** How many recovery codes the account has left. */
-export function recoveryCodesLeft(account: Account): number {
-  return account.recoveryCodes.length;
 }
 
 /* -------------------------------------------------------- password change */
 
-export function changePassword(
-  accountId: string,
+/**
+ * Change the signed-in user's password. The current password is verified
+ * by re-authenticating first; then supabase.auth.updateUser sets the new
+ * one. Note: re-authenticating starts a fresh aal1 session, so an
+ * MFA-enabled user will be asked for their authenticator code again
+ * before the app shell reopens — that is Supabase working as designed.
+ */
+export async function changePassword(
   currentPassword: string,
   newPassword: string,
-): { ok: true } | { ok: false; message: string } {
-  const account = getAccountById(accountId);
-  if (!account) return { ok: false, message: "Account not found." };
-  if (account.password !== currentPassword) {
-    return { ok: false, message: "Your current password is incorrect." };
-  }
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const email = authState.user?.email;
+  if (!email) return { ok: false, message: "You are not signed in." };
   if (newPassword.length < 6) {
     return { ok: false, message: "New password must be at least 6 characters." };
   }
-  updateAccount(accountId, { password: newPassword });
+  const { error: reauthError } = await supabase.auth.signInWithPassword({
+    email,
+    password: currentPassword,
+  });
+  if (reauthError) {
+    return { ok: false, message: "Your current password is incorrect." };
+  }
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
+  await refreshMfaPending();
   return { ok: true };
+}
+
+/* ----------------------------------------------------------------- misc */
+
+function friendlyAuthError(message: string): string {
+  const m = message.toLowerCase();
+  if (m.includes("invalid login credentials")) {
+    return "Email or password doesn't match our records.";
+  }
+  if (m.includes("email not confirmed")) {
+    return "Please confirm your email first — check your inbox for the confirmation link, then sign in.";
+  }
+  if (m.includes("user already registered")) {
+    return "An account with this email already exists. Try signing in.";
+  }
+  if (m.includes("password should be at least")) {
+    return "Password must be at least 6 characters.";
+  }
+  if (m.includes("rate limit") || m.includes("too many")) {
+    return "Too many attempts — please wait a moment and try again.";
+  }
+  return message;
 }

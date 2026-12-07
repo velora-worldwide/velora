@@ -4,18 +4,20 @@
 - [ ] Create the GitHub repo (`velora`) and confirm who has access
 - [ ] Scaffold Next.js + TypeScript + Tailwind
 - [ ] Dark Glassmorphism design system: colors, glass card, buttons, layout shell (sidebar + topbar)
-- [ ] Supabase project: auth (email + Google), database schema v1
+- [x] Supabase project created; database schema v1 applied (tables + Row Level Security)
+- [ ] Supabase auth: Google sign-in (email + password is live)
 - [ ] Deploy a "coming soon / dashboard shell" build to Vercel
 
 ## Phase 1 — Productivity Hub
 
 ### Accounts & entry (done)
 - [x] **Three entry types** — Demo (tutorial workspace with sample data, no sign-up), Regular (personal account), Organization (business account with team features)
-- [x] **Sign-in** — local accounts with email + password; sign out; per-account workspaces
+- [x] **Sign-in** — Supabase Auth accounts with email + password; sign out; per-account workspaces (Demo stays local)
 - [x] **Real accounts start EMPTY** — no sample tasks/projects/goals/habits; seed data exists only in the Demo
 - [x] **Demo tour** — Dashboard checklist that completes from real actions (add/complete a task, habit check-off, focus session)
-- [x] **2-Step Verification** — authenticator-app TOTP (RFC 6238) with recovery codes, plus change password and a password strength meter
-- [ ] Later: move accounts to Supabase (server-side auth, hashed passwords, email/SMS codes)
+- [x] **2-Step Verification** — Supabase MFA (authenticator-app TOTP, QR code + secret, challenge at sign-in), plus change password and a password strength meter. Note: Supabase MFA has no recovery codes
+- [x] **Supabase migration** — accounts on Supabase Auth (with email-confirmation sign-up flow); account data (projects, tasks, goals, milestones, habits, check-ins, focus sessions) loads from and writes through to Supabase tables under Row Level Security; Demo unchanged and fully local
+- [ ] Later: email/SMS codes, Google sign-in, Vercel env vars at deploy time
 
 Build order (each one finished before the next starts):
 1. [ ] **Dashboard** — shell with widgets wired to real data as modules land
