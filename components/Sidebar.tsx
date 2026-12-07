@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useCurrentAccount, useSession } from "@/lib/auth";
 
 interface NavItem {
   href: string;
@@ -19,8 +20,35 @@ const NAV_ITEMS: NavItem[] = [
   { href: "/focus", label: "Focus Mode", icon: "◉" },
 ];
 
+/** Team is an Organization feature — regular accounts never see it. */
+const TEAM_ITEM: NavItem = { href: "/team", label: "Team", icon: "◫" };
+const SETTINGS_ITEM: NavItem = { href: "/settings", label: "Settings", icon: "⚙" };
+
 export default function Sidebar() {
   const pathname = usePathname();
+  const session = useSession();
+  const account = useCurrentAccount();
+
+  const showTeam =
+    session?.kind === "demo" ||
+    (session?.kind === "account" && account?.type === "organization");
+  const navItems = showTeam
+    ? [...NAV_ITEMS, TEAM_ITEM, SETTINGS_ITEM]
+    : [...NAV_ITEMS, SETTINGS_ITEM];
+
+  /* Who am I? — shown under the logo. */
+  let identityTitle = "";
+  let identitySub = "";
+  if (session?.kind === "demo") {
+    identityTitle = "Demo workspace";
+    identitySub = "Tutorial · sample data";
+  } else if (account?.type === "organization") {
+    identityTitle = account.orgName ?? "Organization";
+    identitySub = `Organization · ${account.name}`;
+  } else if (account) {
+    identityTitle = account.name;
+    identitySub = "Regular account";
+  }
 
   return (
     <aside className="glass-panel sticky top-4 flex h-[calc(100vh-2rem)] w-60 flex-none flex-col p-5">
@@ -37,8 +65,15 @@ export default function Sidebar() {
         </div>
       </div>
 
+      {identityTitle && (
+        <div className="mb-6 rounded-control border border-white/10 bg-white/[0.04] px-3 py-2.5">
+          <p className="truncate text-sm font-medium text-mist-primary">{identityTitle}</p>
+          <p className="truncate text-xs text-mist-secondary">{identitySub}</p>
+        </div>
+      )}
+
       <nav className="flex flex-col gap-1" aria-label="Productivity Hub">
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const active =
             item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
           return (

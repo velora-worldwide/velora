@@ -11,9 +11,18 @@
  * Components read/write through the `useVelora()` hook, which is built on
  * React's useSyncExternalStore: one shared state object, replaced (never
  * mutated) on every change, persisted to localStorage on every change.
+ *
+ * The persisted bucket is per identity (see "store plumbing" below):
+ * sample/seed data exists ONLY in the demo workspace; real Demo/Regular/
+ * Organization accounts each get their own bucket that starts EMPTY.
  */
 
 import { useSyncExternalStore } from "react";
+import {
+  getSessionSnapshot,
+  subscribeSession,
+  type Session,
+} from "./auth";
 
 /* ------------------------------------------------------------------ types */
 
@@ -324,9 +333,25 @@ function seedState(): VeloraState {
   };
 }
 
-/* -------------------------------------------------------- store plumbing */
+/* -------------------------------------------------------- store plumbing
+ *
+ * State is bucketed per identity, driven by the session in lib/auth.ts:
+ *  - demo session    → "velora-state-v1-demo", seeded with sample data
+ *                      (the tutorial workspace — the ONLY place seed data
+ *                      exists)
+ *  - account session → "velora-state-v1-<accountId>", initialized EMPTY:
+ *                      real accounts start with no tasks, projects, goals
+ *                      or habits at all
+ *  - no session      → in-memory empty state (the welcome gate is showing)
+ *
+ * When the session changes, the in-memory state is dropped and the new
+ * identity's bucket is loaded, so accounts never see each other's data.
+ */
 
-const STORAGE_KEY = "velora-state-v1";
+const LEGACY_KEY = "velora-state-v1"; // pre-accounts single bucket
+const DEMO_KEY = "velora-state-v1-demo";
+const DEMO_SEED_IDS_KEY = "velora-demo-seed-ids";
+const accountKey = (accountId: string) => `velora-state-v1-${accountId}`;
 
 const EMPTY_STATE: VeloraState = {
   version: 1,
@@ -339,34 +364,142 @@ const EMPTY_STATE: VeloraState = {
 };
 
 let state: VeloraState | null = null;
+let activeKey: string | null = null;
 const listeners = new Set<() => void>();
 
-function loadState(): VeloraState {
-  if (state) return state;
+function storageKeyFor(session: Session | null): string | null {
+  if (!session) return null;
+  return session.kind === "demo" ? DEMO_KEY : accountKey(session.accountId);
+}
+
+/* Demo seed bookkeeping — the demo tour compares live state against the
+ * ids that were in the sample data, so it can tell what the visitor
+ * actually did themselves. */
+export interface DemoSeedIds {
+  taskIds: string[];
+  incompleteTaskIds: string[];
+  checkInIds: string[];
+  focusSessionIds: string[];
+}
+
+function recordDemoSeedIds(from: VeloraState) {
+  const ids: DemoSeedIds = {
+    taskIds: from.tasks.map((t) => t.id),
+    incompleteTaskIds: from.tasks.filter((t) => !t.completed).map((t) => t.id),
+    checkInIds: from.checkIns.map((c) => c.id),
+    focusSessionIds: from.focusSessions.map((s) => s.id),
+  };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    window.localStorage.setItem(DEMO_SEED_IDS_KEY, JSON.stringify(ids));
+  } catch {
+    // non-fatal — the tour just becomes more lenient
+  }
+}
+
+/** The ids of the original demo sample data (empty sets if unknown). */
+export function getDemoSeedIds(): {
+  taskIds: Set<string>;
+  incompleteTaskIds: Set<string>;
+  checkInIds: Set<string>;
+  focusSessionIds: Set<string>;
+} {
+  try {
+    const raw = window.localStorage.getItem(DEMO_SEED_IDS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DemoSeedIds;
+      return {
+        taskIds: new Set(parsed.taskIds ?? []),
+        incompleteTaskIds: new Set(parsed.incompleteTaskIds ?? []),
+        checkInIds: new Set(parsed.checkInIds ?? []),
+        focusSessionIds: new Set(parsed.focusSessionIds ?? []),
+      };
+    }
+  } catch {
+    // fall through to empty sets
+  }
+  return {
+    taskIds: new Set(),
+    incompleteTaskIds: new Set(),
+    checkInIds: new Set(),
+    focusSessionIds: new Set(),
+  };
+}
+
+function readBucket(key: string): VeloraState | null {
+  try {
+    const raw = window.localStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw) as VeloraState;
       if (parsed && parsed.version === 1 && Array.isArray(parsed.tasks)) {
-        state = parsed;
-        return state;
+        return parsed;
       }
     }
   } catch {
-    // storage unavailable or corrupt — fall through to seed
+    // storage unavailable or corrupt
   }
-  state = seedState();
+  return null;
+}
+
+function loadState(): VeloraState {
+  if (state) return state;
+  const key = storageKeyFor(getSessionSnapshot());
+  activeKey = key;
+
+  if (!key) {
+    // Signed out — welcome gate is up; serve a stable empty state.
+    state = EMPTY_STATE;
+    return state;
+  }
+
+  const existing = readBucket(key);
+  if (existing) {
+    state = existing;
+    // Demo buckets created before seed-id tracking existed: adopt the
+    // current contents as the tour baseline so steps aren't pre-checked.
+    if (key === DEMO_KEY) {
+      try {
+        if (!window.localStorage.getItem(DEMO_SEED_IDS_KEY)) {
+          recordDemoSeedIds(existing);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+    return state;
+  }
+
+  if (key === DEMO_KEY) {
+    // First demo run. Migrate any pre-accounts local data into the demo
+    // bucket if it exists; otherwise seed the tutorial sample data.
+    const legacy = readBucket(LEGACY_KEY);
+    state = legacy ?? seedState();
+    recordDemoSeedIds(state);
+    persist(state);
+    return state;
+  }
+
+  // Real account, first run: completely EMPTY workspace. No seed data.
+  state = EMPTY_STATE;
   persist(state);
   return state;
 }
 
 function persist(next: VeloraState) {
+  if (!activeKey) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    window.localStorage.setItem(activeKey, JSON.stringify(next));
   } catch {
     // storage full/unavailable — state still lives in memory
   }
 }
+
+// When the session changes (sign in/out, enter/exit demo), drop the cached
+// state so the next read loads the new identity's bucket.
+subscribeSession(() => {
+  state = null;
+  activeKey = null;
+  listeners.forEach((listener) => listener());
+});
 
 function setState(updater: (prev: VeloraState) => VeloraState) {
   const prev = loadState();
@@ -573,9 +706,19 @@ export const actions = {
     return session;
   },
 
-  /** Wipe local data and reseed (useful during development). */
+  /**
+   * Wipe the current identity's data. Demo reseeds the tutorial sample
+   * data; real accounts go back to a completely empty workspace.
+   */
   resetAll() {
-    setState(() => seedState());
+    const session = getSessionSnapshot();
+    if (session?.kind === "demo") {
+      const fresh = seedState();
+      recordDemoSeedIds(fresh);
+      setState(() => fresh);
+    } else {
+      setState(() => EMPTY_STATE);
+    }
   },
 };
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import DemoTour from "@/components/DemoTour";
 import GlassCard from "@/components/GlassCard";
 import ProgressRing from "@/components/ProgressRing";
 import TaskListItem from "@/components/TaskListItem";
@@ -120,6 +121,9 @@ export default function DashboardPage() {
           {dateLine} — here is your day at a glance.
         </p>
       </div>
+
+      {/* Demo tour — renders only in demo sessions */}
+      <DemoTour />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         {/* Today's tasks */}

@@ -8,6 +8,15 @@
 - [ ] Deploy a "coming soon / dashboard shell" build to Vercel
 
 ## Phase 1 — Productivity Hub
+
+### Accounts & entry (done)
+- [x] **Three entry types** — Demo (tutorial workspace with sample data, no sign-up), Regular (personal account), Organization (business account with team features)
+- [x] **Sign-in** — local accounts with email + password; sign out; per-account workspaces
+- [x] **Real accounts start EMPTY** — no sample tasks/projects/goals/habits; seed data exists only in the Demo
+- [x] **Demo tour** — Dashboard checklist that completes from real actions (add/complete a task, habit check-off, focus session)
+- [x] **2-Step Verification** — authenticator-app TOTP (RFC 6238) with recovery codes, plus change password and a password strength meter
+- [ ] Later: move accounts to Supabase (server-side auth, hashed passwords, email/SMS codes)
+
 Build order (each one finished before the next starts):
 1. [ ] **Dashboard** — shell with widgets wired to real data as modules land
 2. [ ] **Tasks** — CRUD, priorities, due dates, complete/reopen
