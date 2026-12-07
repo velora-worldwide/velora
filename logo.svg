@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 252 64" role="img" aria-label="VELORA">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#232329"/>
+      <stop offset="0.5" stop-color="#131316"/>
+      <stop offset="1" stop-color="#0a0a0b"/>
+    </linearGradient>
+    <linearGradient id="silver" x1="0" y1="0" x2="0.7" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#d7d7dc"/>
+      <stop offset="0.75" stop-color="#a7a7ae"/>
+      <stop offset="1" stop-color="#83838a"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#glass)" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect x="2.75" y="2.75" width="58.5" height="29" rx="14" fill="#ffffff" opacity="0.05"/>
+  <path d="M15.5 17.5 L29.8 47" fill="none" stroke="url(#silver)" stroke-width="6.4" stroke-linecap="round"/>
+  <path d="M45.8 20.5 L33.8 47" fill="none" stroke="url(#silver)" stroke-width="6.4" stroke-linecap="round"/>
+  <circle cx="47.5" cy="14" r="7.5" fill="url(#glow)"/>
+  <circle cx="47.5" cy="14" r="3.4" fill="#ffffff"/>
+  <text x="78" y="41" font-family="Inter, Arial, Helvetica, sans-serif" font-size="27" font-weight="700" letter-spacing="6" fill="#f5f5f7">VELORA</text>
+</svg>
