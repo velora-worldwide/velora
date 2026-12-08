@@ -926,6 +926,20 @@ export const actions = {
     }
   },
 
+  deleteMilestone(goalId: string, milestoneId: string) {
+    setState((prev) => ({
+      ...prev,
+      goals: prev.goals.map((g) =>
+        g.id === goalId
+          ? { ...g, milestones: g.milestones.filter((m) => m.id !== milestoneId) }
+          : g,
+      ),
+    }));
+    syncWrite("deleteMilestone", () =>
+      supabase.from("milestones").delete().eq("id", milestoneId),
+    );
+  },
+
   toggleMilestone(goalId: string, milestoneId: string) {
     const goal = loadState().goals.find((g) => g.id === goalId);
     const milestone = goal?.milestones.find((m) => m.id === milestoneId);

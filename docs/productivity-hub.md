@@ -1,5 +1,7 @@
 # Productivity Hub — Spec v1
 
+**Status: all Phase 1 modules shipped** — Dashboard, Tasks, Projects, Calendar, Goals, Habits, and Focus Mode are fully functional (demo mode uses local sample data; signed-in accounts sync to Supabase). Topbar search is live across tasks, projects, goals, and habits.
+
 Data model (Supabase / Postgres). Every table has `id`, `user_id`, `created_at`.
 
 ## Tasks

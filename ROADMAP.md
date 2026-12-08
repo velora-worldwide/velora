@@ -21,13 +21,14 @@
 - [ ] Later: email/SMS codes, Vercel env vars at deploy time
 
 Build order (each one finished before the next starts):
-1. [ ] **Dashboard** — shell with widgets wired to real data as modules land
-2. [ ] **Tasks** — CRUD, priorities, due dates, complete/reopen
-3. [ ] **Projects** — create projects, attach tasks, progress bar from completed tasks
-4. [ ] **Calendar** — month/week view showing tasks by due date
-5. [ ] **Goals** — goals + milestones, progress %
-6. [ ] **Habits** — daily check-ins, streaks, weekly grid
-7. [ ] **Focus Mode** — timer linked to a task, session log
+1. [x] **Dashboard** — shell with widgets wired to real data as modules land
+2. [x] **Tasks** — CRUD, priorities, due dates, complete/reopen
+3. [x] **Projects** — create projects, attach tasks, progress bar from completed tasks; grid + detail view, archive/delete
+4. [x] **Calendar** — month view showing tasks by due date, day agenda, chips toggle complete in place
+5. [x] **Goals** — goals + milestones (add/check/delete), progress rings
+6. [x] **Habits** — daily check-ins, streaks, last-7-days strip
+7. [x] **Focus Mode** — timestamp-based Pomodoro timer (15/25/50/custom) linked to a task, session log + history
+- [x] **Topbar search** — live dropdown across tasks, projects, goals, habits
 
 ## Phase 2+ — Later hubs (not started)
 Ideas only: Notes Hub, Finance Hub, Health Hub, Community, AI assistant. Each gets its own plan when Phase 1 is solid.
