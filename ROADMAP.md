@@ -16,7 +16,7 @@
 - [x] **Real accounts start EMPTY** — no sample tasks/projects/goals/habits; seed data exists only in the Demo
 - [x] **Demo tour** — Dashboard checklist that completes from real actions (add/complete a task, habit check-off, focus session)
 - [x] **2-Step Verification** — Supabase MFA (authenticator-app TOTP, QR code + secret, challenge at sign-in), plus change password and a password strength meter. Note: Supabase MFA has no recovery codes
-- [x] **Supabase migration** — accounts on Supabase Auth (with email-confirmation sign-up flow); account data (projects, tasks, goals, milestones, habits, check-ins, focus sessions) loads from and writes through to Supabase tables under Row Level Security; Demo unchanged and fully local
+- [x] **Supabase migration** — accounts on Supabase Auth (with email-confirmation sign-up flow); account data (projects, tasks, goals, milestones, habits, check-ins, focus sessions, notes) loads from and writes through to Supabase tables under Row Level Security; Demo unchanged and fully local
 - [x] **Social sign-in & connected accounts** — "Continue with GitHub" on the Welcome screen (Supabase OAuth, redirect back to the app; new social users default to Regular with the provider's name) and Settings → Connected accounts to link/unlink GitHub on an existing account. Code side done — provider activation (client ID/secret) and "Allow manual linking" happen in the Supabase dashboard. Google and Discord sign-in were removed by owner decision on Dec 7
 - [ ] Later: email/SMS codes, Vercel env vars at deploy time
 
@@ -28,7 +28,8 @@ Build order (each one finished before the next starts):
 5. [x] **Goals** — goals + milestones (add/check/delete), progress rings
 6. [x] **Habits** — daily check-ins, streaks, last-7-days strip
 7. [x] **Focus Mode** — timestamp-based Pomodoro timer (15/25/50/custom) linked to a task, session log + history
-- [x] **Topbar search** — live dropdown across tasks, projects, goals, habits
+8. [x] **Notes** — card grid (pinned first, then recently updated), title/body search, in-page editor that saves as you type, Dashboard "Recent notes" card; demo seeds 2 sample notes, real accounts start empty. Data: Supabase `notes` table + RLS — run the appended Notes section of docs/supabase-schema.sql on the live project
+- [x] **Topbar search** — live dropdown across tasks, projects, goals, habits, notes
 
 ## Phase 2+ — Later hubs (not started)
 Ideas only: Notes Hub, Finance Hub, Health Hub, Community, AI assistant. Each gets its own plan when Phase 1 is solid.

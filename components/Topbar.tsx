@@ -8,6 +8,7 @@ import { useVelora } from "@/lib/store";
 const TITLES: Record<string, string> = {
   "/": "Dashboard",
   "/tasks": "Tasks",
+  "/notes": "Notes",
   "/projects": "Projects",
   "/calendar": "Calendar",
   "/goals": "Goals",
@@ -72,6 +73,12 @@ export default function Topbar() {
           .map((t) => ({ id: t.id, label: t.title, href: "/tasks" })),
       },
       {
+        type: "Notes",
+        results: state.notes
+          .filter((n) => matches(n.title) || matches(n.body))
+          .map((n) => ({ id: n.id, label: n.title || "Untitled note", href: "/notes" })),
+      },
+      {
         type: "Projects",
         results: state.projects
           .filter((p) => matches(p.name))
@@ -126,7 +133,7 @@ export default function Topbar() {
       </div>
 
       <div className="flex items-center gap-4">
-        {/* Global search across tasks, projects, goals, habits. */}
+        {/* Global search across tasks, notes, projects, goals, habits. */}
         <div ref={searchRef} className="relative hidden md:block">
           <input
             type="search"
@@ -149,7 +156,7 @@ export default function Topbar() {
               }
             }}
             placeholder="Search…"
-            aria-label="Search tasks, projects, goals and habits"
+            aria-label="Search tasks, notes, projects, goals and habits"
             className="glass-input w-52 px-3 py-2 text-sm"
           />
           {showDropdown && (

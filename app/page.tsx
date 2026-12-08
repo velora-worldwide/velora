@@ -101,6 +101,14 @@ export default function DashboardPage() {
     return counts;
   }, [state.tasks]);
 
+  const recentNotes = useMemo(
+    () =>
+      [...state.notes]
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+        .slice(0, 3),
+    [state.notes],
+  );
+
   const today = todayKey();
   const dateLine = mounted
     ? new Date().toLocaleDateString("en-US", {
@@ -296,6 +304,52 @@ export default function DashboardPage() {
           )}
           <Link href="/habits" className="btn-ghost mt-4 inline-block px-4 py-2 text-sm">
             Open Habits
+          </Link>
+        </GlassCard>
+
+        {/* Recent notes */}
+        <GlassCard title="Recent Notes" subtitle="Your latest writing">
+          {recentNotes.length === 0 ? (
+            <p className="py-4 text-sm text-mist-secondary">
+              No notes yet. Jot down a thought and it will show up here.
+            </p>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {recentNotes.map((note) => {
+                const snippet =
+                  note.body
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .find(Boolean) ?? "";
+                return (
+                  <li key={note.id}>
+                    <Link
+                      href="/notes"
+                      className="block rounded-control border border-white/5 bg-white/[0.03] px-3 py-2.5 transition-colors hover:bg-white/[0.06]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium text-mist-primary">
+                          {note.title || "Untitled"}
+                        </span>
+                        {note.pinned && (
+                          <span className="flex-none rounded-full border border-white/15 bg-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-mist-secondary">
+                            Pinned
+                          </span>
+                        )}
+                      </span>
+                      {snippet && (
+                        <span className="mt-0.5 block truncate text-xs text-mist-secondary">
+                          {snippet}
+                        </span>
+                      )}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <Link href="/notes" className="btn-ghost mt-4 inline-block px-4 py-2 text-sm">
+            Open Notes
           </Link>
         </GlassCard>
       </div>

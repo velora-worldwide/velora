@@ -102,6 +102,16 @@ export interface FocusSession {
   createdAt: string;
 }
 
+export interface Note {
+  id: string;
+  title: string;
+  body: string;
+  pinned: boolean;
+  createdAt: string;
+  /** ISO datetime, bumped on every edit */
+  updatedAt: string;
+}
+
 export interface VeloraState {
   version: number;
   tasks: Task[];
@@ -110,6 +120,7 @@ export interface VeloraState {
   habits: Habit[];
   checkIns: HabitCheckIn[];
   focusSessions: FocusSession[];
+  notes: Note[];
 }
 
 /* ------------------------------------------------------------- date utils */
@@ -332,6 +343,38 @@ function seedState(): VeloraState {
     },
   ];
 
+  const notes: Note[] = [
+    {
+      id: uid(),
+      title: "Welcome to VELORA Notes",
+      body: [
+        "Notes is your place to think in writing — quick thoughts, lists, drafts, anything you want to keep.",
+        "",
+        "A few things to try:",
+        "· Click “New note” and start typing — everything saves as you write.",
+        "· Pin the notes you reach for most; pinned notes stay at the top.",
+        "· Use the search box to find a note by any word in its title or text.",
+        "",
+        "This sample note only exists in the Demo. Real accounts start with an empty Notes page — your words only.",
+      ].join("\n"),
+      pinned: true,
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    },
+    {
+      id: uid(),
+      title: "Ideas for the week",
+      body: [
+        "· Plan the VELORA launch checklist",
+        "· One small improvement to the business website",
+        "· Call a friend I haven't spoken to in a while",
+      ].join("\n"),
+      pinned: false,
+      createdAt: nowISO(),
+      updatedAt: nowISO(),
+    },
+  ];
+
   return {
     version: 1,
     tasks,
@@ -340,6 +383,7 @@ function seedState(): VeloraState {
     habits,
     checkIns,
     focusSessions,
+    notes,
   };
 }
 
@@ -364,6 +408,7 @@ const EMPTY_STATE: VeloraState = {
   habits: [],
   checkIns: [],
   focusSessions: [],
+  notes: [],
 };
 
 let state: VeloraState | null = null;
@@ -438,6 +483,8 @@ function readBucket(key: string): VeloraState | null {
     if (raw) {
       const parsed = JSON.parse(raw) as VeloraState;
       if (parsed && parsed.version === 1 && Array.isArray(parsed.tasks)) {
+        // Buckets saved before the Notes module landed have no notes array.
+        if (!Array.isArray(parsed.notes)) parsed.notes = [];
         return parsed;
       }
     }
@@ -613,8 +660,17 @@ interface FocusRow {
   created_at: string;
 }
 
+interface NoteRow {
+  id: string;
+  title: string | null;
+  body: string | null;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 async function loadRemoteState(userId: string): Promise<VeloraState> {
-  const [projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes] =
+  const [projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes, notesRes] =
     await Promise.all([
       supabase.from("projects").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
       supabase.from("tasks").select("*").eq("user_id", userId).order("created_at", { ascending: false }),
@@ -623,9 +679,10 @@ async function loadRemoteState(userId: string): Promise<VeloraState> {
       supabase.from("habits").select("*").eq("user_id", userId).order("created_at", { ascending: true }),
       supabase.from("check_ins").select("*").eq("user_id", userId).order("date", { ascending: true }),
       supabase.from("focus_sessions").select("*").eq("user_id", userId).order("started_at", { ascending: false }),
+      supabase.from("notes").select("*").eq("user_id", userId).order("updated_at", { ascending: false }),
     ]);
 
-  const results = { projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes };
+  const results = { projectsRes, tasksRes, goalsRes, milestonesRes, habitsRes, checkInsRes, focusRes, notesRes };
   for (const [label, res] of Object.entries(results)) {
     if (res.error) console.error(`[velora] failed to load ${label}:`, res.error.message);
   }
@@ -685,6 +742,14 @@ async function loadRemoteState(userId: string): Promise<VeloraState> {
       minutes: s.minutes,
       completed: s.completed,
       createdAt: s.created_at,
+    })),
+    notes: ((notesRes.data ?? []) as NoteRow[]).map((n) => ({
+      id: n.id,
+      title: n.title ?? "",
+      body: n.body ?? "",
+      pinned: n.pinned,
+      createdAt: n.created_at,
+      updatedAt: n.updated_at,
     })),
   };
 }
@@ -1063,6 +1128,67 @@ export const actions = {
     return session;
   },
 
+  /* Notes --------------------------------------------------------------- */
+  addNote(input?: { title?: string; body?: string }): Note {
+    const stamp = nowISO();
+    const note: Note = {
+      id: uid(),
+      title: (input?.title ?? "").trim(),
+      body: input?.body ?? "",
+      pinned: false,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    setState((prev) => ({ ...prev, notes: [note, ...prev.notes] }));
+    const userId = currentAccountId();
+    if (userId) {
+      syncWrite("addNote", () =>
+        supabase.from("notes").insert({
+          id: note.id,
+          user_id: userId,
+          title: note.title,
+          body: note.body,
+          pinned: note.pinned,
+          created_at: note.createdAt,
+          updated_at: note.updatedAt,
+        }),
+      );
+    }
+    return note;
+  },
+
+  /** Edit a note; every edit bumps updatedAt (and so its sort position). */
+  updateNote(id: string, patch: { title?: string; body?: string; pinned?: boolean }) {
+    const updatedAt = nowISO();
+    setState((prev) => ({
+      ...prev,
+      notes: prev.notes.map((n) => (n.id === id ? { ...n, ...patch, updatedAt } : n)),
+    }));
+    const row: Record<string, unknown> = { updated_at: updatedAt };
+    if (patch.title !== undefined) row.title = patch.title;
+    if (patch.body !== undefined) row.body = patch.body;
+    if (patch.pinned !== undefined) row.pinned = patch.pinned;
+    syncWrite("updateNote", () => supabase.from("notes").update(row).eq("id", id));
+  },
+
+  deleteNote(id: string) {
+    setState((prev) => ({ ...prev, notes: prev.notes.filter((n) => n.id !== id) }));
+    syncWrite("deleteNote", () => supabase.from("notes").delete().eq("id", id));
+  },
+
+  togglePinNote(id: string) {
+    const current = loadState().notes.find((n) => n.id === id);
+    setState((prev) => ({
+      ...prev,
+      notes: prev.notes.map((n) => (n.id === id ? { ...n, pinned: !n.pinned } : n)),
+    }));
+    if (current) {
+      syncWrite("togglePinNote", () =>
+        supabase.from("notes").update({ pinned: !current.pinned }).eq("id", id),
+      );
+    }
+  },
+
   /**
    * Wipe the current identity's data. Demo reseeds the tutorial sample
    * data; real accounts delete all their rows and go back to a
@@ -1084,6 +1210,7 @@ export const actions = {
         "check_ins",
         "milestones",
         "focus_sessions",
+        "notes",
         "tasks",
         "goals",
         "habits",
