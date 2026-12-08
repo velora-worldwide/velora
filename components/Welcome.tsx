@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import PasswordField from "@/components/PasswordField";
-import { DiscordIcon, GitHubIcon, GoogleIcon } from "@/components/BrandIcons";
+import { GitHubIcon } from "@/components/BrandIcons";
 import {
   enterDemo,
   signIn,
@@ -23,9 +23,9 @@ import {
  *  2. Regular      — personal account; workspace starts completely EMPTY.
  *  3. Organization — business account; EMPTY workspace + team features.
  * Plus a sign-in form for existing accounts, and "Continue with
- * Google / GitHub / Discord" social sign-in (Supabase OAuth — the
- * providers must be activated in the Supabase dashboard before those
- * buttons work live). Accounts are Supabase Auth accounts: sign-up may
+ * GitHub" social sign-in (Supabase OAuth — the provider must be
+ * activated in the Supabase dashboard before the button works live).
+ * Accounts are Supabase Auth accounts: sign-up may
  * require confirming the email address first, and sign-in has a second
  * step (authenticator code) when the account has 2-Step Verification
  * enabled.
@@ -325,33 +325,15 @@ export default function Welcome() {
               </span>
               <span className="h-px flex-1 bg-white/10" />
             </div>
-            <div className="mt-4 grid grid-cols-3 gap-2">
+            <div className="mt-4">
               <button
                 type="button"
-                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
-                onClick={() => handleOAuth("google")}
-                disabled={oauthBusy !== null}
-              >
-                <GoogleIcon />
-                {oauthBusy === "google" ? "Opening…" : "Google"}
-              </button>
-              <button
-                type="button"
-                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
+                className="btn-ghost flex w-full items-center justify-center gap-2 px-3 py-2 text-sm"
                 onClick={() => handleOAuth("github")}
                 disabled={oauthBusy !== null}
               >
                 <GitHubIcon />
-                {oauthBusy === "github" ? "Opening…" : "GitHub"}
-              </button>
-              <button
-                type="button"
-                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
-                onClick={() => handleOAuth("discord")}
-                disabled={oauthBusy !== null}
-              >
-                <DiscordIcon />
-                {oauthBusy === "discord" ? "Opening…" : "Discord"}
+                {oauthBusy === "github" ? "Opening…" : "Continue with GitHub"}
               </button>
             </div>
             <div className="mt-3">

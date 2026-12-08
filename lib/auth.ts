@@ -16,9 +16,9 @@
  * from the `profiles` row, which a database trigger creates from the
  * sign-up metadata (name / account_type / org_name).
  *
- * Social sign-in (Google / GitHub / Discord) and account linking live
- * further down — OAuth users carry no sign-up metadata, so their profile
- * defaults to Regular and their name falls back to the provider's.
+ * Social sign-in (GitHub) and account linking live further down —
+ * OAuth users carry no sign-up metadata, so their profile defaults to
+ * Regular and their name falls back to the provider's.
  *
  * 2-Step Verification uses Supabase Auth MFA (authenticator-app TOTP):
  * see the MFA section below. Supabase MFA has no recovery codes.
@@ -476,7 +476,7 @@ export async function signOut() {
 
 /* ------------------------------------------- social sign-in & linking
  *
- * "Continue with Google / GitHub / Discord" is Supabase OAuth: the
+ * "Continue with GitHub" is Supabase OAuth: the
  * browser leaves for the provider and comes back to the app origin,
  * where the normal session restore picks the session up. A brand-new
  * OAuth user gets a profiles row from the DB trigger; with no sign-up
@@ -489,7 +489,7 @@ export async function signOut() {
  * linkIdentity returns an error, surfaced via friendlyAuthError.
  */
 
-export type OAuthProvider = "google" | "github" | "discord";
+export type OAuthProvider = "github";
 
 export type ProviderResult = { ok: true } | { ok: false; message: string };
 

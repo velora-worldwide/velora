@@ -5,7 +5,7 @@
 - [ ] Scaffold Next.js + TypeScript + Tailwind
 - [ ] Dark Glassmorphism design system: colors, glass card, buttons, layout shell (sidebar + topbar)
 - [x] Supabase project created; database schema v1 applied (tables + Row Level Security)
-- [x] Supabase auth: email + password live; social sign-in (Google / GitHub / Discord) code added — each provider still needs activating in the Supabase dashboard (OAuth client ID/secret + redirect URL) before it works live
+- [x] Supabase auth: email + password live; social sign-in (GitHub only) code added — the provider still needs activating in the Supabase dashboard (OAuth client ID/secret + redirect URL) before it works live
 - [ ] Deploy a "coming soon / dashboard shell" build to Vercel
 
 ## Phase 1 — Productivity Hub
@@ -17,7 +17,7 @@
 - [x] **Demo tour** — Dashboard checklist that completes from real actions (add/complete a task, habit check-off, focus session)
 - [x] **2-Step Verification** — Supabase MFA (authenticator-app TOTP, QR code + secret, challenge at sign-in), plus change password and a password strength meter. Note: Supabase MFA has no recovery codes
 - [x] **Supabase migration** — accounts on Supabase Auth (with email-confirmation sign-up flow); account data (projects, tasks, goals, milestones, habits, check-ins, focus sessions) loads from and writes through to Supabase tables under Row Level Security; Demo unchanged and fully local
-- [x] **Social sign-in & connected accounts** — "Continue with Google / GitHub / Discord" on the Welcome screen (Supabase OAuth, redirect back to the app; new social users default to Regular with the provider's name) and Settings → Connected accounts to link/unlink providers on an existing account. Code side done — provider activation (client ID/secret per provider) and "Allow manual linking" happen in the Supabase dashboard
+- [x] **Social sign-in & connected accounts** — "Continue with GitHub" on the Welcome screen (Supabase OAuth, redirect back to the app; new social users default to Regular with the provider's name) and Settings → Connected accounts to link/unlink GitHub on an existing account. Code side done — provider activation (client ID/secret) and "Allow manual linking" happen in the Supabase dashboard. Google and Discord sign-in were removed by owner decision on Dec 7
 - [ ] Later: email/SMS codes, Vercel env vars at deploy time
 
 Build order (each one finished before the next starts):

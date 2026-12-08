@@ -4,7 +4,7 @@ import { useEffect, useState, type ComponentType, type FormEvent } from "react";
 import type { UserIdentity } from "@supabase/supabase-js";
 import GlassCard from "@/components/GlassCard";
 import PasswordField from "@/components/PasswordField";
-import { DiscordIcon, GitHubIcon, GoogleIcon } from "@/components/BrandIcons";
+import { GitHubIcon } from "@/components/BrandIcons";
 import {
   cancelTotpEnrollment,
   changePassword,
@@ -31,9 +31,9 @@ import {
  * MFA has NO recovery codes — the page says so plainly.
  *
  * Connected accounts lists the user's Supabase identities and links /
- * unlinks Google, GitHub and Discord via linkIdentity / unlinkIdentity.
- * Linking needs "Allow manual linking" enabled in the Supabase
- * dashboard, and each provider activated there, before it works live.
+ * unlinks GitHub via linkIdentity / unlinkIdentity. Linking needs
+ * "Allow manual linking" enabled in the Supabase dashboard, and the
+ * provider activated there, before it works live.
  *
  * Demo sessions can view this page, but every action is disabled: the
  * demo is a public tutorial and has no real account to protect.
@@ -67,11 +67,7 @@ const OAUTH_PROVIDERS: {
   id: OAuthProvider;
   label: string;
   Icon: ComponentType<{ size?: number }>;
-}[] = [
-  { id: "google", label: "Google", Icon: GoogleIcon },
-  { id: "github", label: "GitHub", Icon: GitHubIcon },
-  { id: "discord", label: "Discord", Icon: DiscordIcon },
-];
+}[] = [{ id: "github", label: "GitHub", Icon: GitHubIcon }];
 
 export default function SettingsPage() {
   const session = useSession();
@@ -325,8 +321,7 @@ export default function SettingsPage() {
         {isDemo ? (
           <p className="text-sm leading-relaxed text-mist-secondary">
             The demo has no connected accounts — it&apos;s a public tutorial.
-            Real accounts can link Google, GitHub and Discord here and then
-            sign in with any of them.
+            Real accounts can link GitHub here and then sign in with it.
           </p>
         ) : identities === null ? (
           <p className="animate-pulse text-sm text-mist-secondary">
@@ -420,8 +415,8 @@ export default function SettingsPage() {
             <Note message={linkMessage} tone={linkOk ? "ok" : "error"} />
             <p className="text-xs leading-relaxed text-mist-faint">
               Linking needs “Allow manual linking” enabled in Supabase, and
-              each provider activated there with its OAuth keys — the owner
-              is enabling those separately. Until then a Link button may
+              the provider activated there with its OAuth keys — the owner
+              is enabling that separately. Until then the Link button may
               report that the provider isn&apos;t switched on yet.
             </p>
           </div>
