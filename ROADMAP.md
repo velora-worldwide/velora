@@ -13,6 +13,7 @@
 ### Accounts & entry (done)
 - [x] **Three entry types** — Demo (tutorial workspace with sample data, no sign-up), Regular (personal account), Organization (business account with team features)
 - [x] **Sign-in** — Supabase Auth accounts with email + password; sign out; per-account workspaces (Demo stays local)
+- [x] **Verification alerts + resend** — sign-up (Regular and Organization) and sign-in with an unverified email show a prominent "Verification email sent" alert panel naming the exact address, with confirm-then-sign-in steps and a "Resend verification email" button (30s cooldown); GitHub sign-in shows a pre-redirect heads-up, and OAuth bounce-back errors in the URL surface as an alert on the Welcome screen
 - [x] **Real accounts start EMPTY** — no sample tasks/projects/goals/habits; seed data exists only in the Demo
 - [x] **Demo tour** — Dashboard checklist that completes from real actions (add/complete a task, habit check-off, focus session)
 - [x] **2-Step Verification** — Supabase MFA (authenticator-app TOTP, QR code + secret, challenge at sign-in), plus change password and a password strength meter. Note: Supabase MFA has no recovery codes

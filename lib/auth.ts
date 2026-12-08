@@ -376,7 +376,7 @@ export interface SignUpInput {
 
 export type SignUpResult =
   | { status: "signed-in" }
-  | { status: "confirm-email"; message: string }
+  | { status: "confirm-email"; email: string; message: string }
   | { status: "error"; message: string };
 
 export async function signUp(input: SignUpInput): Promise<SignUpResult> {
@@ -420,6 +420,7 @@ export async function signUp(input: SignUpInput): Promise<SignUpResult> {
     // until the user clicks the link in their inbox.
     return {
       status: "confirm-email",
+      email,
       message:
         "Account created — check your email to confirm your account, then sign in.",
     };
@@ -428,11 +429,31 @@ export async function signUp(input: SignUpInput): Promise<SignUpResult> {
   return { status: "signed-in" };
 }
 
+/**
+ * Resend the sign-up confirmation email (Supabase Auth). Used by the
+ * verification alert on the Welcome screen after sign-up, and when a
+ * sign-in attempt hits an unverified email.
+ */
+export async function resendVerificationEmail(
+  email: string,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const clean = email.trim();
+  if (!clean) {
+    return { ok: false, message: "Enter your email address first." };
+  }
+  const { error } = await supabase.auth.resend({ type: "signup", email: clean });
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
+  return { ok: true };
+}
+
 /* -------------------------------------------------------------- sign in */
 
 export type SignInResult =
   | { status: "ok" }
   | { status: "needs-mfa" }
+  | { status: "email-not-confirmed"; email: string }
   | { status: "error"; message: string };
 
 /**
@@ -446,6 +467,11 @@ export async function signIn(email: string, password: string): Promise<SignInRes
     password,
   });
   if (error) {
+    // Unverified email gets its own result so Welcome can show the
+    // verification alert (steps + resend) instead of a generic error.
+    if (error.message.toLowerCase().includes("email not confirmed")) {
+      return { status: "email-not-confirmed", email: email.trim() };
+    }
     return { status: "error", message: friendlyAuthError(error.message) };
   }
   await refreshMfaPending();

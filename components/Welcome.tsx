@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import PasswordField from "@/components/PasswordField";
 import { GitHubIcon } from "@/components/BrandIcons";
 import {
   enterDemo,
+  resendVerificationEmail,
   signIn,
   signInWithProvider,
   signOut,
@@ -28,7 +29,12 @@ import {
  * Accounts are Supabase Auth accounts: sign-up may
  * require confirming the email address first, and sign-in has a second
  * step (authenticator code) when the account has 2-Step Verification
- * enabled.
+ * enabled. Whenever a verification email is involved — after sign-up,
+ * or a sign-in attempt with an unverified email — a prominent alert
+ * panel tells the user exactly that, which address it went to, and the
+ * steps to finish (with a resend button). GitHub sign-in shows a
+ * heads-up before the redirect, and an OAuth bounce-back error in the
+ * URL is surfaced as an alert too.
  */
 
 type CardKind = "demo" | "regular" | "organization";
@@ -45,12 +51,147 @@ function ErrorNote({ message }: { message: string }) {
   );
 }
 
-function OkNote({ message }: { message: string }) {
-  if (!message) return null;
+/**
+ * Prominent alert panel for auth notices — a glass card with a strong
+ * accent border and an icon, so it reads as "stop and read this" rather
+ * than a small muted note. Tones: "amber" for email verification,
+ * "info" for heads-ups, "error" for failures that need attention.
+ */
+function AlertPanel({
+  tone,
+  icon,
+  title,
+  children,
+}: {
+  tone: "amber" | "info" | "error";
+  icon: ReactNode;
+  title: string;
+  children: ReactNode;
+}) {
+  const panelCls = {
+    amber: "border-amber-300/60 bg-amber-300/[0.07]",
+    info: "border-white/30 bg-white/[0.05]",
+    error: "border-[#c07a7a]/60 bg-[#c07a7a]/10",
+  }[tone];
+  const iconCls = {
+    amber: "text-amber-300",
+    info: "text-mist-primary",
+    error: "text-[#e0a3a3]",
+  }[tone];
   return (
-    <p className="rounded-control border border-[#7fae8d]/40 bg-[#7fae8d]/10 px-3 py-2 text-sm text-[#b5d3bc]">
-      {message}
-    </p>
+    <div className={`glass-panel border px-4 py-4 ${panelCls}`} role="alert">
+      <div className="flex items-start gap-3">
+        <span className={`mt-0.5 shrink-0 ${iconCls}`} aria-hidden="true">
+          {icon}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-mist-primary">{title}</h3>
+          <div className="mt-1 text-sm leading-relaxed text-mist-secondary">
+            {children}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EnvelopeIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
+    </svg>
+  );
+}
+
+function InfoIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v5" />
+      <path d="M12 8h.01" />
+    </svg>
+  );
+}
+
+function WarningIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 4 2.5 20h19L12 4Z" />
+      <path d="M12 10v4" />
+      <path d="M12 17h.01" />
+    </svg>
+  );
+}
+
+/**
+ * The verification alert: Supabase has sent a confirmation email and the
+ * account can't be used until it's confirmed. Names the exact address,
+ * lists the steps, and offers a resend (30-second cooldown so the
+ * button can't be spammed). Rendered with key={email} so a new alert
+ * for a different address starts with fresh resend state.
+ */
+function VerificationAlert({ email }: { email: string }) {
+  const [resendState, setResendState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const [resendMessage, setResendMessage] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const handleResend = async () => {
+    setResendState("sending");
+    setResendMessage("");
+    const result = await resendVerificationEmail(email);
+    if (result.ok) {
+      setResendState("sent");
+      setResendMessage(`Another verification email is on its way to ${email}.`);
+    } else {
+      setResendState("failed");
+      setResendMessage(result.message);
+    }
+    setCooldown(30);
+  };
+
+  return (
+    <AlertPanel tone="amber" icon={<EnvelopeIcon />} title="Verification email sent">
+      <p>
+        Supabase sent a confirmation email to{" "}
+        <span className="font-medium text-mist-primary">{email}</span>. Your
+        account isn&apos;t active until you confirm it:
+      </p>
+      <ol className="mt-2 list-decimal space-y-1 pl-5">
+        <li>Open the email from Supabase.</li>
+        <li>Click the confirmation link.</li>
+        <li>Come back here and sign in.</li>
+      </ol>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className="btn-ghost px-3 py-1.5 text-xs"
+          onClick={handleResend}
+          disabled={resendState === "sending" || cooldown > 0}
+        >
+          {resendState === "sending"
+            ? "Sending…"
+            : cooldown > 0
+              ? `Resend available in ${cooldown}s`
+              : "Resend verification email"}
+        </button>
+        {resendMessage && (
+          <span
+            className={`text-xs ${
+              resendState === "failed" ? "text-[#e0a3a3]" : "text-[#b5d3bc]"
+            }`}
+          >
+            {resendMessage}
+          </span>
+        )}
+      </div>
+    </AlertPanel>
   );
 }
 
@@ -64,8 +205,11 @@ export default function Welcome() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [createError, setCreateError] = useState("");
-  const [createNotice, setCreateNotice] = useState("");
   const [creating, setCreating] = useState(false);
+
+  /* verification alert — the email address Supabase sent a
+     confirmation email to (set by sign-up and by unconfirmed sign-in) */
+  const [verifyEmail, setVerifyEmail] = useState<string | null>(null);
 
   /* sign-in state, incl. the 2-Step Verification second step */
   const [signInEmail, setSignInEmail] = useState("");
@@ -79,17 +223,44 @@ export default function Welcome() {
   /* social sign-in (OAuth redirect) */
   const [oauthBusy, setOauthBusy] = useState<OAuthProvider | null>(null);
   const [oauthError, setOauthError] = useState("");
+  const [oauthNotice, setOauthNotice] = useState("");
+  /* raw error_description from an OAuth bounce-back in the URL, or null */
+  const [oauthBounce, setOauthBounce] = useState<string | null>(null);
+
+  /* If the user comes back from a provider with an error in the URL
+     (e.g. they cancelled on GitHub), surface it as an alert and clean
+     the params so a refresh doesn't show it again. Supabase puts these
+     in the query string, or the hash on implicit-flow bounces. */
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.slice(1));
+    const error =
+      query.get("error") ?? hash.get("error");
+    const description =
+      query.get("error_description") ?? hash.get("error_description");
+    if (!error && !description) return;
+    setOauthBounce(description ?? error ?? "");
+
+    const url = new URL(window.location.href);
+    for (const key of ["error", "error_code", "error_description"]) {
+      url.searchParams.delete(key);
+      hash.delete(key);
+    }
+    const rest = hash.toString();
+    url.hash = rest ? `#${rest}` : "";
+    window.history.replaceState({}, "", url.toString());
+  }, []);
 
   const toggleCard = (kind: CardKind) => {
     setCreateError("");
-    setCreateNotice("");
+    setVerifyEmail(null);
     setOpenCard((current) => (current === kind ? null : kind));
   };
 
   const handleCreate = async (e: FormEvent, type: AccountType) => {
     e.preventDefault();
     setCreateError("");
-    setCreateNotice("");
+    setVerifyEmail(null);
     setCreating(true);
     const result = await signUp({
       name,
@@ -102,8 +273,9 @@ export default function Welcome() {
     if (result.status === "error") {
       setCreateError(result.message);
     } else if (result.status === "confirm-email") {
-      // Account created, but no session until the email is confirmed.
-      setCreateNotice(result.message);
+      // Account created, but no session until the email is confirmed —
+      // show the prominent verification alert with the exact address.
+      setVerifyEmail(result.email);
       setSignInEmail(email);
       setOpenCard(null);
     }
@@ -113,11 +285,16 @@ export default function Welcome() {
   const handleSignIn = async (e: FormEvent) => {
     e.preventDefault();
     setSignInError("");
+    setVerifyEmail(null);
     setSigningIn(true);
     const result = await signIn(signInEmail, signInPassword);
     setSigningIn(false);
     if (result.status === "error") {
       setSignInError(result.message);
+    } else if (result.status === "email-not-confirmed") {
+      // Same verification alert as sign-up, addressed to the email
+      // they just tried to sign in with.
+      setVerifyEmail(result.email);
     } else if (result.status === "needs-mfa") {
       setTotpCode("");
       setTotpError("");
@@ -146,12 +323,19 @@ export default function Welcome() {
   const handleOAuth = async (provider: OAuthProvider) => {
     setOauthError("");
     setSignInError("");
+    setOauthBounce(null);
+    // Pre-redirect heads-up: the browser is about to leave for the
+    // provider, so say where it's going and that it comes back signed in.
+    setOauthNotice(
+      "You're being taken to GitHub to approve sign-in — after approving, you'll be brought back here signed in.",
+    );
     setOauthBusy(provider);
     const result = await signInWithProvider(provider);
     // On success the browser is already navigating to the provider;
     // only an error brings us back here.
     setOauthBusy(null);
     if (!result.ok) {
+      setOauthNotice("");
       setOauthError(result.message);
     }
   };
@@ -290,15 +474,32 @@ export default function Welcome() {
         </section>
       </div>
 
-      <div className="mt-6 w-full max-w-md">
-        <OkNote message={createNotice} />
-      </div>
+      {verifyEmail && (
+        <div className="mt-6 w-full max-w-md">
+          <VerificationAlert key={verifyEmail} email={verifyEmail} />
+        </div>
+      )}
 
       {/* Sign in */}
       <section className="glass-panel mt-6 w-full max-w-md p-6">
         <h2 className="text-base font-semibold text-mist-primary">
           Already have an account? Sign in
         </h2>
+
+        {!mfaPending && oauthBounce !== null && (
+          <div className="mt-4">
+            <AlertPanel
+              tone="error"
+              icon={<WarningIcon />}
+              title="GitHub sign-in didn't finish"
+            >
+              <p>You can try again, or sign in with your email instead.</p>
+              {oauthBounce && (
+                <p className="mt-1 text-xs text-mist-faint">{oauthBounce}</p>
+              )}
+            </AlertPanel>
+          </div>
+        )}
 
         {!mfaPending ? (
           <>
@@ -325,6 +526,13 @@ export default function Welcome() {
               </span>
               <span className="h-px flex-1 bg-white/10" />
             </div>
+            {oauthNotice && (
+              <div className="mt-4">
+                <AlertPanel tone="info" icon={<InfoIcon />} title="Taking you to GitHub">
+                  <p>{oauthNotice}</p>
+                </AlertPanel>
+              </div>
+            )}
             <div className="mt-4">
               <button
                 type="button"
