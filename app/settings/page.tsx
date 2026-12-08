@@ -1,27 +1,39 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ComponentType, type FormEvent } from "react";
+import type { UserIdentity } from "@supabase/supabase-js";
 import GlassCard from "@/components/GlassCard";
 import PasswordField from "@/components/PasswordField";
+import { DiscordIcon, GitHubIcon, GoogleIcon } from "@/components/BrandIcons";
 import {
   cancelTotpEnrollment,
   changePassword,
   confirmTotpEnrollment,
   disableTotp,
   enrollTotp,
+  getIdentities,
   getVerifiedTotpFactor,
+  linkProvider,
+  unlinkProvider,
   useCurrentAccount,
   useSession,
+  type OAuthProvider,
   type TotpFactorInfo,
 } from "@/lib/auth";
 
 /**
- * Settings — account info, password change, and 2-Step Verification.
+ * Settings — account info, connected accounts, password change, and
+ * 2-Step Verification.
  *
  * Accounts and MFA are Supabase Auth now: 2-Step Verification enrolls a
  * TOTP factor via supabase.auth.mfa (scan the QR code or type the secret
  * into an authenticator app, then confirm with a live code). Supabase
  * MFA has NO recovery codes — the page says so plainly.
+ *
+ * Connected accounts lists the user's Supabase identities and links /
+ * unlinks Google, GitHub and Discord via linkIdentity / unlinkIdentity.
+ * Linking needs "Allow manual linking" enabled in the Supabase
+ * dashboard, and each provider activated there, before it works live.
  *
  * Demo sessions can view this page, but every action is disabled: the
  * demo is a public tutorial and has no real account to protect.
@@ -50,6 +62,16 @@ interface SetupState {
   secret: string;
   uri: string;
 }
+
+const OAUTH_PROVIDERS: {
+  id: OAuthProvider;
+  label: string;
+  Icon: ComponentType<{ size?: number }>;
+}[] = [
+  { id: "google", label: "Google", Icon: GoogleIcon },
+  { id: "github", label: "GitHub", Icon: GitHubIcon },
+  { id: "discord", label: "Discord", Icon: DiscordIcon },
+];
 
 export default function SettingsPage() {
   const session = useSession();
@@ -95,6 +117,78 @@ export default function SettingsPage() {
   }, [accountId]);
 
   const mfaOn = factor !== null;
+
+  /* Connected accounts (Supabase identities) */
+  const [identities, setIdentities] = useState<UserIdentity[] | null>(null);
+  const [identitiesError, setIdentitiesError] = useState("");
+  const [linkBusy, setLinkBusy] = useState<string | null>(null);
+  const [linkMessage, setLinkMessage] = useState("");
+  const [linkOk, setLinkOk] = useState(false);
+
+  const loadIdentities = async () => {
+    const result = await getIdentities();
+    setIdentities(result.identities);
+    setIdentitiesError(result.error ?? "");
+  };
+
+  useEffect(() => {
+    if (!accountId) {
+      setIdentities([]);
+      return;
+    }
+    let cancelled = false;
+    void getIdentities().then((result) => {
+      if (!cancelled) {
+        setIdentities(result.identities);
+        setIdentitiesError(result.error ?? "");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
+
+  /* Returning from a link attempt: Supabase may bounce back with an
+   * error in the query string or hash (e.g. provider not activated). */
+  useEffect(() => {
+    const fromParams = (raw: string) => {
+      const params = new URLSearchParams(raw);
+      return params.get("error_description") ?? params.get("error");
+    };
+    const message =
+      fromParams(window.location.search) ??
+      fromParams(window.location.hash.replace(/^#/, ""));
+    if (message) {
+      setLinkOk(false);
+      setLinkMessage(decodeURIComponent(message.replace(/\+/g, " ")));
+    }
+  }, []);
+
+  const handleLink = async (provider: OAuthProvider) => {
+    setLinkMessage("");
+    setLinkBusy(provider);
+    const result = await linkProvider(provider);
+    // On success the browser is already navigating to the provider.
+    setLinkBusy(null);
+    if (!result.ok) {
+      setLinkOk(false);
+      setLinkMessage(result.message);
+    }
+  };
+
+  const handleUnlink = async (identity: UserIdentity, label: string) => {
+    setLinkMessage("");
+    setLinkBusy(identity.provider);
+    const result = await unlinkProvider(identity);
+    setLinkBusy(null);
+    setLinkOk(result.ok);
+    if (result.ok) {
+      setLinkMessage(`${label} unlinked. You can no longer sign in with it.`);
+      await loadIdentities();
+    } else {
+      setLinkMessage(result.message);
+    }
+  };
 
   const handleChangePassword = async (e: FormEvent) => {
     e.preventDefault();
@@ -221,6 +315,117 @@ export default function SettingsPage() {
             )}
           </dl>
         ) : null}
+      </GlassCard>
+
+      {/* Connected accounts */}
+      <GlassCard
+        title="Connected accounts"
+        subtitle="Other ways to sign in to this same account"
+      >
+        {isDemo ? (
+          <p className="text-sm leading-relaxed text-mist-secondary">
+            The demo has no connected accounts — it&apos;s a public tutorial.
+            Real accounts can link Google, GitHub and Discord here and then
+            sign in with any of them.
+          </p>
+        ) : identities === null ? (
+          <p className="animate-pulse text-sm text-mist-secondary">
+            Loading your connected accounts…
+          </p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            {/* Email identity (the primary sign-in — never unlinkable) */}
+            {(() => {
+              const emailIdentity = identities.find((i) => i.provider === "email");
+              if (!emailIdentity) return null;
+              const emailData = (emailIdentity.identity_data ?? {}) as Record<string, unknown>;
+              const shownEmail =
+                (typeof emailData.email === "string" ? emailData.email : "") ||
+                account?.email ||
+                "";
+              return (
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/5 text-sm text-mist-secondary">
+                      @
+                    </span>
+                    <div>
+                      <p className="text-sm font-medium text-mist-primary">Email &amp; password</p>
+                      <p className="text-xs text-mist-faint">{shownEmail}</p>
+                    </div>
+                  </div>
+                  <span className="flex-none rounded-full border border-[#7fae8d]/40 bg-[#7fae8d]/10 px-3 py-1 text-xs font-medium text-[#b5d3bc]">
+                    Linked
+                  </span>
+                </div>
+              );
+            })()}
+
+            {OAUTH_PROVIDERS.map(({ id, label, Icon }) => {
+              const identity = identities.find((i) => i.provider === id);
+              const isLastIdentity = identities.length <= 1;
+              return (
+                <div key={id} className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/10 bg-white/5 text-mist-primary">
+                      <Icon size={16} />
+                    </span>
+                    <div>
+                      <p className="text-sm font-medium text-mist-primary">{label}</p>
+                      <p className="text-xs text-mist-faint">
+                        {identity ? "Linked" : "Not linked"}
+                      </p>
+                    </div>
+                  </div>
+                  {identity ? (
+                    <div className="flex flex-none items-center gap-2">
+                      <span className="rounded-full border border-[#7fae8d]/40 bg-[#7fae8d]/10 px-3 py-1 text-xs font-medium text-[#b5d3bc]">
+                        Linked
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-ghost px-3 py-1.5 text-xs"
+                        disabled={isLastIdentity || linkBusy !== null}
+                        title={
+                          isLastIdentity
+                            ? "You can't unlink your only sign-in method"
+                            : undefined
+                        }
+                        onClick={() => handleUnlink(identity, label)}
+                      >
+                        {linkBusy === id ? "Unlinking…" : "Unlink"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn-ghost flex-none px-3 py-1.5 text-xs"
+                      disabled={linkBusy !== null}
+                      onClick={() => handleLink(id)}
+                    >
+                      {linkBusy === id ? "Opening…" : `Link ${label}`}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {identities.length <= 1 && identities.some((i) => i.provider !== "email") && (
+              <p className="text-xs leading-relaxed text-mist-faint">
+                Your only sign-in method can&apos;t be unlinked — link another
+                one first if you want to remove it.
+              </p>
+            )}
+            <Note message={identitiesError} />
+            <Note message={linkMessage} tone={linkOk ? "ok" : "error"} />
+            <p className="text-xs leading-relaxed text-mist-faint">
+              Linking needs “Allow manual linking” enabled in Supabase, and
+              each provider activated there with its OAuth keys — the owner
+              is enabling those separately. Until then a Link button may
+              report that the provider isn&apos;t switched on yet.
+            </p>
+          </div>
+        )}
       </GlassCard>
 
       {/* Security */}

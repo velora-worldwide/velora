@@ -16,6 +16,10 @@
  * from the `profiles` row, which a database trigger creates from the
  * sign-up metadata (name / account_type / org_name).
  *
+ * Social sign-in (Google / GitHub / Discord) and account linking live
+ * further down — OAuth users carry no sign-up metadata, so their profile
+ * defaults to Regular and their name falls back to the provider's.
+ *
  * 2-Step Verification uses Supabase Auth MFA (authenticator-app TOTP):
  * see the MFA section below. Supabase MFA has no recovery codes.
  *
@@ -25,7 +29,7 @@
  */
 
 import { useSyncExternalStore } from "react";
-import type { User } from "@supabase/supabase-js";
+import type { User, UserIdentity } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 
 /* ------------------------------------------------------------------ types */
@@ -99,9 +103,30 @@ function computeAccount(): Account | null {
   const { user, profile } = authState;
   if (!user) return null;
   const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const metaName = (...keys: string[]): string => {
+    for (const key of keys) {
+      const value = meta[key];
+      if (typeof value === "string" && value.trim()) return value;
+    }
+    return "";
+  };
+  // Social sign-in users have no sign-up metadata of ours: providers stash
+  // the display name under different keys (name / full_name / user_name)
+  // in user_metadata, and in each linked identity's identity_data.
+  const identityName = (user.identities ?? [])
+    .map((identity) => {
+      const data = (identity.identity_data ?? {}) as Record<string, unknown>;
+      for (const key of ["full_name", "name", "user_name"]) {
+        const value = data[key];
+        if (typeof value === "string" && value.trim()) return value;
+      }
+      return "";
+    })
+    .find((value) => value);
   const name =
     profile?.name ||
-    (typeof meta.name === "string" ? meta.name : "") ||
+    metaName("name", "full_name", "user_name") ||
+    identityName ||
     user.email?.split("@")[0] ||
     "Account";
   const type: AccountType =
@@ -449,6 +474,77 @@ export async function signOut() {
   emit();
 }
 
+/* ------------------------------------------- social sign-in & linking
+ *
+ * "Continue with Google / GitHub / Discord" is Supabase OAuth: the
+ * browser leaves for the provider and comes back to the app origin,
+ * where the normal session restore picks the session up. A brand-new
+ * OAuth user gets a profiles row from the DB trigger; with no sign-up
+ * metadata of ours, account_type defaults to 'regular' and the display
+ * name falls back to the provider's name (see computeAccount).
+ *
+ * Signed-in users can also LINK a provider to their existing account
+ * (Settings → Connected accounts). Linking only works when "Allow
+ * manual linking" is enabled in the Supabase dashboard — until then
+ * linkIdentity returns an error, surfaced via friendlyAuthError.
+ */
+
+export type OAuthProvider = "google" | "github" | "discord";
+
+export type ProviderResult = { ok: true } | { ok: false; message: string };
+
+/** Start an OAuth sign-in. On success the browser navigates away. */
+export async function signInWithProvider(
+  provider: OAuthProvider,
+): Promise<ProviderResult> {
+  const { error } = await supabase.auth.signInWithOAuth({
+    provider,
+    options: { redirectTo: window.location.origin },
+  });
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
+  return { ok: true };
+}
+
+/** The signed-in user's identities (email + any linked providers). */
+export async function getIdentities(): Promise<{
+  identities: UserIdentity[];
+  error: string | null;
+}> {
+  const { data, error } = await supabase.auth.getUser();
+  if (error || !data.user) {
+    if (error) console.error("[velora] getUser failed:", error.message);
+    return { identities: [], error: "Could not load your connected accounts." };
+  }
+  return { identities: data.user.identities ?? [], error: null };
+}
+
+/** Link a provider to the current account. Redirects on success. */
+export async function linkProvider(
+  provider: OAuthProvider,
+): Promise<ProviderResult> {
+  const { error } = await supabase.auth.linkIdentity({
+    provider,
+    options: { redirectTo: `${window.location.origin}/settings` },
+  });
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
+  return { ok: true };
+}
+
+/** Remove a linked identity from the current account. */
+export async function unlinkProvider(
+  identity: UserIdentity,
+): Promise<ProviderResult> {
+  const { error } = await supabase.auth.unlinkIdentity(identity);
+  if (error) {
+    return { ok: false, message: friendlyAuthError(error.message) };
+  }
+  return { ok: true };
+}
+
 /* ------------------------------------------------- 2-Step Verification
  * Supabase Auth MFA (TOTP). Supabase provides NO recovery codes for MFA:
  * if a user loses their authenticator, the honest backup is an
@@ -621,6 +717,15 @@ export async function changePassword(
 
 function friendlyAuthError(message: string): string {
   const m = message.toLowerCase();
+  if (m.includes("provider is not enabled") || m.includes("unsupported provider")) {
+    return "That social sign-in isn't switched on yet — it needs activating in Supabase first. Email sign-in still works.";
+  }
+  if (m.includes("manual linking")) {
+    return "Account linking isn't enabled yet — it needs “Allow manual linking” turned on in Supabase (Authentication settings).";
+  }
+  if (m.includes("identity") && m.includes("already")) {
+    return "That account is already linked to a different VELORA user.";
+  }
   if (m.includes("invalid login credentials")) {
     return "Email or password doesn't match our records.";
   }

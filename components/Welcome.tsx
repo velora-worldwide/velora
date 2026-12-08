@@ -2,14 +2,17 @@
 
 import { useState, type FormEvent } from "react";
 import PasswordField from "@/components/PasswordField";
+import { DiscordIcon, GitHubIcon, GoogleIcon } from "@/components/BrandIcons";
 import {
   enterDemo,
   signIn,
+  signInWithProvider,
   signOut,
   signUp,
   useMfaPending,
   verifyMfaSignIn,
   type AccountType,
+  type OAuthProvider,
 } from "@/lib/auth";
 
 /**
@@ -19,10 +22,13 @@ import {
  *  1. Demo         — tutorial workspace with sample data, no sign-up.
  *  2. Regular      — personal account; workspace starts completely EMPTY.
  *  3. Organization — business account; EMPTY workspace + team features.
- * Plus a sign-in form for existing accounts. Accounts are Supabase Auth
- * accounts: sign-up may require confirming the email address first, and
- * sign-in has a second step (authenticator code) when the account has
- * 2-Step Verification enabled.
+ * Plus a sign-in form for existing accounts, and "Continue with
+ * Google / GitHub / Discord" social sign-in (Supabase OAuth — the
+ * providers must be activated in the Supabase dashboard before those
+ * buttons work live). Accounts are Supabase Auth accounts: sign-up may
+ * require confirming the email address first, and sign-in has a second
+ * step (authenticator code) when the account has 2-Step Verification
+ * enabled.
  */
 
 type CardKind = "demo" | "regular" | "organization";
@@ -69,6 +75,10 @@ export default function Welcome() {
   const [totpCode, setTotpCode] = useState("");
   const [totpError, setTotpError] = useState("");
   const [verifying, setVerifying] = useState(false);
+
+  /* social sign-in (OAuth redirect) */
+  const [oauthBusy, setOauthBusy] = useState<OAuthProvider | null>(null);
+  const [oauthError, setOauthError] = useState("");
 
   const toggleCard = (kind: CardKind) => {
     setCreateError("");
@@ -131,6 +141,19 @@ export default function Welcome() {
     setTotpError("");
     setTotpCode("");
     await signOut();
+  };
+
+  const handleOAuth = async (provider: OAuthProvider) => {
+    setOauthError("");
+    setSignInError("");
+    setOauthBusy(provider);
+    const result = await signInWithProvider(provider);
+    // On success the browser is already navigating to the provider;
+    // only an error brings us back here.
+    setOauthBusy(null);
+    if (!result.ok) {
+      setOauthError(result.message);
+    }
   };
 
   const cardShell = (kind: CardKind) =>
@@ -278,20 +301,63 @@ export default function Welcome() {
         </h2>
 
         {!mfaPending ? (
-          <form className="mt-4 flex flex-col gap-3" onSubmit={handleSignIn}>
-            <div>
-              <label className={labelCls} htmlFor="signin-email">Email</label>
-              <input id="signin-email" type="email" className={inputCls} value={signInEmail} onChange={(e) => setSignInEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" />
+          <>
+            <form className="mt-4 flex flex-col gap-3" onSubmit={handleSignIn}>
+              <div>
+                <label className={labelCls} htmlFor="signin-email">Email</label>
+                <input id="signin-email" type="email" className={inputCls} value={signInEmail} onChange={(e) => setSignInEmail(e.target.value)} placeholder="you@example.com" autoComplete="email" />
+              </div>
+              <div>
+                <label className={labelCls} htmlFor="signin-password">Password</label>
+                <PasswordField value={signInPassword} onChange={setSignInPassword} placeholder="Your password" autoComplete="current-password" ariaLabel="Your password" />
+              </div>
+              <ErrorNote message={signInError} />
+              <button type="submit" className="btn-ghost px-4 py-2 text-sm" disabled={signingIn}>
+                {signingIn ? "Signing in…" : "Sign in"}
+              </button>
+            </form>
+
+            {/* Social sign-in */}
+            <div className="mt-5 flex items-center gap-3" aria-hidden="true">
+              <span className="h-px flex-1 bg-white/10" />
+              <span className="text-xs uppercase tracking-wider text-mist-faint">
+                or continue with
+              </span>
+              <span className="h-px flex-1 bg-white/10" />
             </div>
-            <div>
-              <label className={labelCls} htmlFor="signin-password">Password</label>
-              <PasswordField value={signInPassword} onChange={setSignInPassword} placeholder="Your password" autoComplete="current-password" ariaLabel="Your password" />
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
+                onClick={() => handleOAuth("google")}
+                disabled={oauthBusy !== null}
+              >
+                <GoogleIcon />
+                {oauthBusy === "google" ? "Opening…" : "Google"}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
+                onClick={() => handleOAuth("github")}
+                disabled={oauthBusy !== null}
+              >
+                <GitHubIcon />
+                {oauthBusy === "github" ? "Opening…" : "GitHub"}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost flex items-center justify-center gap-2 px-3 py-2 text-sm"
+                onClick={() => handleOAuth("discord")}
+                disabled={oauthBusy !== null}
+              >
+                <DiscordIcon />
+                {oauthBusy === "discord" ? "Opening…" : "Discord"}
+              </button>
             </div>
-            <ErrorNote message={signInError} />
-            <button type="submit" className="btn-ghost px-4 py-2 text-sm" disabled={signingIn}>
-              {signingIn ? "Signing in…" : "Sign in"}
-            </button>
-          </form>
+            <div className="mt-3">
+              <ErrorNote message={oauthError} />
+            </div>
+          </>
         ) : (
           <form className="mt-4 flex flex-col gap-3" onSubmit={handleTotpSubmit}>
             <p className="text-sm leading-relaxed text-mist-secondary">
