@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VELORA — All-in-One Super Platform</title>
+  <meta name="description" content="VELORA brings your digital tools together in one place. Phase 1: Productivity Hub — Dashboard, Tasks, Projects, Calendar, Goals, Habits, Focus Mode." />
+  <link rel="icon" type="image/svg+xml" href="logo-mark.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Session restore in progress -->
+  <div id="screen-loading" class="loading-screen">
+    <img src="logo-mark.svg" alt="VELORA logo" width="56" height="56" style="opacity:.8" />
+    <p class="pulse text-sm" style="letter-spacing:.02em;color:var(--text-secondary)">Loading…</p>
+  </div>
+
+  <!-- Welcome gate (signed out) — content rendered by app.js -->
+  <div id="screen-welcome" hidden>
+    <div id="welcome-root"></div>
+  </div>
+
+  <!-- App shell (signed in / demo) — sidebar + topbar rendered by app.js,
+       module views are rendered into <main id="view"> and switched by hash -->
+  <div id="screen-shell" hidden>
+    <div class="app-shell">
+      <aside id="sidebar" class="sidebar glass-panel" aria-label="Sidebar"></aside>
+      <div class="main-col">
+        <header id="topbar" class="topbar glass-panel"></header>
+        <div id="demo-banner-slot"></div>
+        <main id="view"></main>
+      </div>
+    </div>
+  </div>
+
+  <noscript>
+    <p style="text-align:center;padding:2rem">VELORA needs JavaScript to run.</p>
+  </noscript>
+
+  <!-- Supabase JS (UMD build) — the only external dependency -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
